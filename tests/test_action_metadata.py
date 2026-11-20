@@ -142,3 +142,38 @@ def test_the_gate_step_is_given_the_inputs_and_nothing_else() -> None:
     assert set(_gate()["env"]) == {*map(env_name, INPUTS), "UV_PYTHON"}
     others = [step for step in _steps() if step.get("id") != "gate"]
     assert "inputs.github-token" not in yaml.safe_dump(others)
+
+
+def test_the_run_report_is_attached_after_the_gate_whatever_the_gate_answered() -> None:
+    """The gate step fails on BLOCK, and the report is wanted then too; an upload that fails
+    does not change the gate's answer, and a second call with one bundle replaces the artifact:
+    the artifact is named by the run id and the bundle's digest (`artifact_name`)."""
+    steps = _steps()
+    index = steps.index(_gate())
+    upload = steps[index + 1]
+
+    assert index + 2 == len(steps)
+    assert upload == {
+        "name": "Attach the run report",
+        "if": "${{ !cancelled() && steps.gate.outputs.html-report != '' }}",
+        "continue-on-error": True,
+        "uses": upload["uses"],
+        "with": {
+            "name": "${{ steps.gate.outputs.html-report-artifact }}",
+            "path": "${{ steps.gate.outputs.html-report }}",
+            "if-no-files-found": "error",
+            "overwrite": True,
+        },
+    }
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert f"uses: {upload['uses']} " in CI
+    assert OUTPUTS[-2:] == ("html-report", "html-report-artifact")
+
+
+def test_the_run_report_is_off_by_default_and_says_who_reads_it() -> None:
+    spec = ACTION["inputs"]["html-report"]
+
+    assert spec["default"] == DEFAULTS["html-report"] == "false"
+    for word in ("internal", "confidential", "public"):
+        assert word in spec["description"]
+    assert "an artifact is read by everyone who can read the repository" in spec["description"]

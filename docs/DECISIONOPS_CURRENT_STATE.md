@@ -1,10 +1,9 @@
 # Auto_BI DecisionOps — текущее состояние
 
-**Обновлено:** 2026-11-19 · **Версии evidence:** `VERIFIER_VERSION=139`, `CHECK_VERSION=86`
+**Обновлено:** 2026-11-20 · **Версии evidence:** `VERIFIER_VERSION=139`, `CHECK_VERSION=86`
 (что меняла каждая — [spec](specs/evidence-format-versions.md))
 
-Здесь только то, что работает, что не реализовано и что дальше. Поведение описывают
-[specs](README.md#поведенческие-контракты-decisionops), дизайн —
+Поведение описывают [specs](README.md#поведенческие-контракты-decisionops), дизайн —
 [архитектура](DECISIONOPS_ARCHITECTURE.md), срезы —
 [журнал статуса](history/DECISIONOPS_STATUS_LOG.md).
 
@@ -116,11 +115,12 @@ PEM вне checkout и evidence.
 
 ## Что делать дальше
 
-Финиш [ADR 0010](adr/0010-finish-line.md) — 2026-11-10, `0.6.0`. D1–D6
+Финиш [ADR 0010](adr/0010-finish-line.md) — `0.6.0`. D1–D6
 [ADR 0012](adr/0012-post-finish-development.md) и E1–E3
 [ADR 0013](adr/0013-entry-points-to-proven-path.md) — в `main`: основной путь
 закрыт на снимке инвентаря ([E3](pilot/2026-11-18-e3-inventory-snapshot/README.md)).
-[E4a](pilot/2026-11-18-e4a-rendered-sql/README.md) и E4b — `0.9.0`; дальше E5–E7,
+[E4a](pilot/2026-11-18-e4a-rendered-sql/README.md) и E4b — `0.9.0`. E7 (HTML-отчёт прогона,
+[spec](specs/run-report.md)) — ветка `e7-run-report`, не опубликован; дальше E5, E6,
 [бэклог](DECISIONOPS_BACKLOG.md).
 
 Не начинать без нового решения:

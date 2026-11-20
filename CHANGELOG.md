@@ -5,6 +5,33 @@
 
 ## [Unreleased]
 
+### Added
+
+- **E7-1 — отчёт прогона:** команда `auto_bi decision report <evidence> --output <file>`
+  ([ADR 0013](docs/adr/0013-entry-points-to-proven-path.md), п. E7;
+  [спека](docs/specs/run-report.md)) пишет статический HTML-отчёт bundle: голова прогона,
+  отчёты, claims, таблица артефактов и их содержимое. Отчёт строится только из bundle, на котором
+  `decision evidence` с теми же опциями выходит с `0`, иначе — тот же код выхода и прежний файл.
+  После инспекции отчёт `restricted`-payload не перечитывает и не показывает; отчёт не пишется
+  в каталог evidence и не является evidence. Без скриптов и внешних ресурсов, каждое значение —
+  текстовый узел, JSON без потерь, байты детерминированы. Версия рендерера — 1; версии evidence
+  не менялись.
+  Общая с `decision verify --pr-comment` проверка цели записи теперь отвергает и ссылку внутри
+  каталога evidence, куда бы она ни вела: файл ложится на место ссылки.
+- **E7-2 — отчёт прогона из гейта и в Action:** `decision verify --html-report <file>` пишет
+  отчёт своего прогона — байт в байт тот, что `decision report` пишет о его bundle (для
+  подписанного прогона — с `--trust-key` публичного ключа); вердикт на запись не влияет, stdout
+  не меняется. Путь проверяется до прогона, как `--output`, и не может называть файл
+  `--pr-comment`; пустой путь отклоняется. Отчёт пишется раньше комментария: отчёт, который не
+  строится из bundle или не записался, даёт exit 2 и комментарий «no verdict».
+  Action: вход `html-report` (`false` по умолчанию — отчёт несёт `internal`/`confidential`
+  payload'ы, а артефакт читает каждый с доступом к репозиторию), outputs `html-report` и
+  `html-report-artifact` (`auto-bi-gate-report-<run id>-<hex digest'а bundle>`: один run id у
+  bundle'ов с разными результатами даёт разные артефакты) и шаг `Attach the run report`
+  (`actions/upload-artifact`, тот же пин, что в CI). `render_run_report` больше не берёт из
+  `model_dump` инспекции ни манифест, ни его digest. Демо-workflow
+  запинен на коммит Action без этого входа и отчёт пока не прикладывает.
+
 ## [0.9.0] - 2026-11-19
 
 Версия checkout для публикации E4a и E4b

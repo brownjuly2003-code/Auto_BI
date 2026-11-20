@@ -71,6 +71,7 @@ COMMANDS = {
     "_decision_capture",
     "_decision_evidence",
     "_decision_investigate",
+    "_decision_report",
 }
 
 
@@ -246,6 +247,10 @@ class _Stand:
     def evidence(self, *extra: str) -> list[str]:
         return ["decision", "evidence", str(self.sealed), *extra]
 
+    def report(self, path: Path | None = None) -> list[str]:
+        evidence = self.sealed if path is None else path
+        return ["decision", "report", str(evidence), "--output", str(self.out / "report.html")]
+
 
 #: Answers in lines: the command, the exit code it ends with on any stream, and a piece of
 #: the answer that ASCII has no form for.
@@ -254,6 +259,16 @@ LINES: dict[str, tuple[Callable[[_Stand], list[str]], int, str]] = {
     "verify, a run that passes": (lambda stand: stand.verify(), 0, SECTION),
     "verify, refused by a path": (
         lambda stand: _flag(stand.verify(), "--base", stand.missing),
+        EXIT_ERROR,
+        HOME,
+    ),
+    "verify, with an HTML report": (
+        lambda stand: stand.verify(f"--html-report={stand.out / 'report.html'}"),
+        0,
+        SECTION,
+    ),
+    "verify, refused by an HTML report path": (
+        lambda stand: stand.verify(f"--html-report={stand.missing / 'report.html'}"),
         EXIT_ERROR,
         HOME,
     ),
@@ -275,6 +290,8 @@ LINES: dict[str, tuple[Callable[[_Stand], list[str]], int, str]] = {
         EXIT_ERROR,
         HOME,
     ),
+    "report, an output path": (lambda stand: stand.report(), 0, HOME),
+    "report, refused by a path": (lambda stand: stand.report(stand.missing), EXIT_ERROR, HOME),
 }
 #: Answers that are one JSON document.
 DOCUMENTS: dict[str, tuple[Callable[[_Stand], list[str]], int, str]] = {

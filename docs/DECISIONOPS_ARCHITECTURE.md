@@ -2186,8 +2186,11 @@ auto_bi decision verify <paths…> --base <ref> --candidate <ref> --evidence <di
         [--dashboards <dir>] [--assets <path>] [--results <file>]
         [--product <id>] [--environment <ref>] [--created-at <ts>]
         [--signing-key <private.pem>] [--json]
+        [--pr-comment <file>] [--html-report <file>]
 auto_bi decision evidence <run-or-path> [--run <id>] [--artifact <id>]
         [--expect-digest <sha256:…>] [--trust-key <public.pem>]... [--json]
+auto_bi decision report <run-or-path> --output <file> [--run <id>]
+        [--expect-digest <sha256:…>] [--trust-key <public.pem>]...
 auto_bi decision investigate <plan.yaml> --results <result.yaml> [<result.yaml> ...]
         --output <new-dir>
 auto_bi decision pin <semantic_manifest.json> [<dbt metric> ...] [--json]
@@ -2248,6 +2251,35 @@ inspection блокируется, а artifact не выдаётся. Его в�
 bundle, и команда выходит с `0`. `restricted`-payload не печатается никогда (§10.2), а
 артефакт, который больше не хешируется в свой адрес, не выдаётся вовсе — это уже не то,
 на чём принималось решение.
+
+`report` — статический HTML-отчёт одного bundle для того, кто открывает прогон, чтобы его
+прочитать ([ADR 0013](adr/0013-entry-points-to-proven-path.md), п. E7;
+[run report](specs/run-report.md)). Отчёт строится только из bundle, на котором `evidence` с
+теми же `--run`, `--expect-digest` и `--trust-key` выходит с `0`; иначе отчёта нет, файл по
+`--output` остаётся прежним, а код выхода — тот же, что у `evidence` (4, 3 или 2). После
+инспекции каждый показываемый payload читается один раз и сверяется со своим адресом: payload,
+изменившийся между проверкой и чтением, — exit 2. `restricted`-payload отчёт не читает и не
+показывает. Отчёт — производный вид, а не evidence: он не пишется в каталог evidence
+(`--output` внутри него, в том числе через ссылку или в другом регистре, а также ссылка внутри
+него, куда бы она ни вела, отвергается до чтения bundle) и ничего в bundle не меняет. HTML без
+скриптов и внешних ресурсов: теги и атрибуты — из фиксированных списков, каждое значение из
+bundle — текстовый узел, непечатаемый
+символ записан escape-последовательностью Python (перевод строки и табуляция в тексте
+payload'а и в строке JSON сохраняются как есть), а обратная косая — удвоенной, так что
+написание обратимо. JSON показывается без потерь: пары объекта в порядке записи, число — как
+записано; вложенность глубже 64 и невалидный JSON — текстом; текст или JSON не в UTF-8 не
+показывается; текст или JSON в UTF-8 больше 256 KiB назван digest'ом и командой
+`evidence --artifact`. Тот же bundle даёт те же байты в любом каталоге — в пределах одной
+версии Python: печатность символа берётся из её Unicode-базы.
+`verify --html-report <file>` пишет тот же отчёт своего прогона — байт в байт то, что `report`
+пишет об этом bundle, прочитанном обратно под digest'ом прогона и ключом подписи; вердикт на
+запись не влияет, stdout с флагом и без него один и тот же. Путь отклоняется до прогона по
+правилу `--output`, а также когда называет файл `--pr-comment` (имена — без регистра и без
+хвостовых точек и пробелов) или пуст. Оба текста строятся до записи, отчёт пишется первым: отчёт,
+который не строится или не записался, даёт exit 2 и комментарий «no verdict». Action прикладывает
+отчёт артефактом `auto-bi-gate-report-<run id>-<hex digest'а bundle>` при входе
+`html-report: true`; по умолчанию вход выключен: отчёт несёт `internal`- и
+`confidential`-payload'ы, а артефакт читает каждый, кто читает репозиторий.
 
 `investigate` — внутренний offline alpha. Команда принимает один strict plan и ровно
 по одному `CanonicalMetricResult` для каждой метрики declared steps. Порядок входных

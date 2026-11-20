@@ -126,10 +126,12 @@ The module SHALL:
    request's files; no contract path; an empty `base` or `candidate` (GitHub
    does not enforce `required:` on an input of a composite action); a contract path that begins
    with `-`, which would be read as an option; a `comment` other than `true` or `false` in any
-   case; a `fail-on` other than `block`, `review` or `never`;
+   case; a `fail-on` other than `block`, `review` or `never`; an `html-report` other than `true`
+   or `false` in any case;
 2. run `decision verify` as a child process: each input that is not empty as `--flag=value` in
    the order of the inputs, `--evidence` — the `evidence` input, or a new directory under
-   `RUNNER_TEMP` —, `--pr-comment` in a new work directory, `--json`, then the contract paths,
+   `RUNNER_TEMP` —, `--pr-comment` in a new work directory, with `html-report: true`
+   `--html-report` beside it ([run report](run-report.md)), `--json`, then the contract paths,
    one a line of `contracts`. The child inherits the job's environment, the `AUTO_BI_*` settings
    of `--dwh` among it, less each `DECISION_GATE_*` variable and `GITHUB_TOKEN`, `GH_TOKEN`,
    `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `ACTIONS_RUNTIME_TOKEN` and
@@ -146,9 +148,12 @@ The module SHALL:
    `Commit <sha>` and links the workflow run: the head commit of the pull request, else
    `GITHUB_SHA`, and the link of the run, each left out unless it has the form GitHub gives it;
 4. write that body to `pull-request-comment.md` in its work directory, append it to the job
-   summary, and write the outputs `verdict`, `exit-code`, `run-id`, `evidence-digest`, `evidence`
-   and `report` as `name<<delimiter` blocks; the verdict, the run and the digest come from the
-   gate's JSON report and are empty when the gate did not exit 0, 3 or 4;
+   summary, and write the outputs `verdict`, `exit-code`, `run-id`, `evidence-digest`, `evidence`,
+   `report`, `html-report` and `html-report-artifact` as `name<<delimiter` blocks; the verdict,
+   the run and the digest come from the gate's JSON report and are empty when the gate did not
+   exit 0, 3 or 4, and `html-report` names the report file only when it was asked for, the gate
+   exited 0, 3 or 4 and the file is there — a step after the gate uploads it as the artifact
+   `html-report-artifact` names ([run report](run-report.md));
 5. on a pull request event, with a token and `comment: true`, read the comments of the pull
    request, 100 a page and 100 pages at most, update the first whose first line is the marker and
    whose author is `comment-author` (`github-actions[bot]` unless given), and add one when it

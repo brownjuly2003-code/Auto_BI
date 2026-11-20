@@ -11,8 +11,10 @@ The action passes its inputs as ``DECISION_GATE_*`` variables — never ``AUTO_B
 
 1. refuses a ``pull_request_target`` run: that event hands the base repository's write
    token and secrets to a job that checks out the pull request's files;
-2. runs the gate as a child process, ``decision verify --json --pr-comment``, each input
-   as ``--flag=value`` and the contract paths last. The child inherits the environment the
+2. runs the gate as a child process, ``decision verify --json --pr-comment`` — with the
+   ``html-report`` input also ``--html-report``, beside the comment in the step's temporary
+   work directory, never in the evidence — each input as ``--flag=value`` and the contract
+   paths last. The child inherits the environment the
    connection settings of ``--dwh`` live in, less every ``DECISION_GATE_*`` variable and
    the GitHub token variables: a token is the action's, never the gate's. Every child is
    forced into ``AUTO_BI_NO_ENV_FILE=1`` so no checkout dotenv supplies settings. It runs isolated
@@ -24,7 +26,10 @@ The action passes its inputs as ``DECISION_GATE_*`` variables — never ``AUTO_B
 3. sets the comment — or, when the gate wrote none, one that says it did not run — under a
    marker line that keys it to the ``product`` input, and over a line naming the commit
    and the workflow run;
-4. writes it to the job summary, and the run's facts to the action's outputs;
+4. writes it to the job summary, and the run's facts to the action's outputs; the
+   ``html-report`` output names the report file only when the input asked for it, the gate
+   reached a verdict and the file is there — `action.yml` uploads that file as an artifact
+   named by the ``html-report-artifact`` output, after the run id and the bundle's digest;
 5. updates the comment that starts with the same marker and was written by
    ``comment-author``, or adds one. A refusal by GitHub — a fork's read-only token, a
    missing permission — is a warning: the comment copies the gate's answer, and the
@@ -84,6 +89,7 @@ OWN_INPUTS: tuple[str, ...] = (
     "comment",
     "comment-author",
     "fail-on",
+    "html-report",
     "github-token",
 )
 #: What an input left empty means; `action.yml` declares the same defaults.
@@ -91,6 +97,7 @@ DEFAULTS: Mapping[str, str] = {
     "comment": "true",
     "comment-author": "github-actions[bot]",
     "fail-on": "block",
+    "html-report": "false",
 }
 #: The action's outputs, written to ``GITHUB_OUTPUT``.
 OUTPUTS: tuple[str, ...] = (
@@ -100,6 +107,8 @@ OUTPUTS: tuple[str, ...] = (
     "evidence-digest",
     "evidence",
     "report",
+    "html-report",
+    "html-report-artifact",
 )
 #: Variables the gate's process does not inherit.
 TOKEN_VARIABLES = frozenset(
@@ -113,6 +122,10 @@ TOKEN_VARIABLES = frozenset(
     }
 )
 FAIL_ON = ("block", "review", "never")
+#: The file the gate writes the run's HTML report to, in the action's work directory.
+REPORT_NAME = "run-report.html"
+#: The start of the artifact name the report is uploaded under.
+ARTIFACT_PREFIX = "auto-bi-gate-report-"
 #: Exit codes of a gate that reached a verdict (`verification/model.py`).
 _VERDICT_EXITS = frozenset({0, 3, 4})
 _PAGE = 100
@@ -160,6 +173,8 @@ class Config:
     comment_author: str
     fail_on: str
     token: str
+    #: Whether the gate also writes the run's HTML report, `REPORT_NAME` beside the comment.
+    html_report: bool
 
 
 def read_config(environ: Mapping[str, str]) -> Config:
@@ -193,6 +208,9 @@ def read_config(environ: Mapping[str, str]) -> Config:
     fail_on = value("fail-on") or DEFAULTS["fail-on"]
     if fail_on not in FAIL_ON:
         raise ConfigError(f"fail-on: {fail_on!r} is not one of {', '.join(FAIL_ON)}")
+    html_report = (value("html-report") or DEFAULTS["html-report"]).lower()
+    if html_report not in ("true", "false"):
+        raise ConfigError(f"html-report: {html_report!r} is neither true nor false")
     flags = tuple((flag, given) for name, flag in FLAG_INPUTS if (given := value(name)))
     return Config(
         contracts=contracts,
@@ -203,17 +221,24 @@ def read_config(environ: Mapping[str, str]) -> Config:
         comment_author=value("comment-author") or DEFAULTS["comment-author"],
         fail_on=fail_on,
         token=value("github-token"),
+        html_report=html_report == "true",
     )
 
 
 def verify_argv(config: Config, evidence: str, comment: Path) -> list[str]:
-    """The arguments of `auto_bi`: options as ``--flag=value``, then the contract paths."""
+    """The arguments of `auto_bi`: options as ``--flag=value``, then the contract paths.
+
+    With the ``html-report`` input, the report is asked for as `REPORT_NAME` in the directory
+    of *comment*.
+    """
+    report = [f"--html-report={comment.parent / REPORT_NAME}"] if config.html_report else []
     return [
         "decision",
         "verify",
         *(f"{flag}={given}" for flag, given in config.flags),
         f"--evidence={evidence}",
         f"--pr-comment={comment}",
+        *report,
         "--json",
         *config.contracts,
     ]
@@ -565,15 +590,42 @@ def main(
     body = comment_body(marker, core, context)
     report = workdir / "pull-request-comment.md"
     report.write_bytes(body.encode("utf-8"))
+    page = workdir / REPORT_NAME
+    attached = config.html_report and code in _VERDICT_EXITS and _is_file(page)
     _append(env.get("GITHUB_STEP_SUMMARY", ""), body, "job summary")
     _append(
         env.get("GITHUB_OUTPUT", ""),
-        _outputs({**facts, "exit-code": str(code), "evidence": evidence, "report": str(report)}),
+        _outputs(
+            {
+                **facts,
+                "exit-code": str(code),
+                "evidence": evidence,
+                "report": str(report),
+                "html-report": str(page) if attached else "",
+                "html-report-artifact": artifact_name(facts) if attached else "",
+            }
+        ),
         "action outputs",
     )
     if config.comment:
         _post(config, context, marker, body, transport or urllib_transport)
     return exit_for(code, config.fail_on)
+
+
+def artifact_name(facts: Mapping[str, str]) -> str:
+    """The artifact the report of a run is uploaded under: its run id and the hex of its
+    bundle's digest. One run id can name bundles of other contents — the same change checked
+    against other results — and each keeps its own artifact."""
+    digest = facts.get("evidence-digest", "").removeprefix("sha256:")
+    return f"{ARTIFACT_PREFIX}{facts.get('run-id', '')}-{digest}"
+
+
+def _is_file(path: Path) -> bool:
+    """Whether *path* is a file; a filesystem that refuses to say counts as no."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def _post(

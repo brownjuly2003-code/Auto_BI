@@ -82,6 +82,14 @@ inputs:
       reaches no verdict, which fails the step whatever this says.
     required: false
     default: block
+  html-report:
+    description: >-
+      true - the gate also writes the run's static HTML report (`auto_bi decision report`) and the
+      action uploads it as a workflow artifact; false - no report. Off by default: the report
+      embeds the payloads of class internal and confidential, and an artifact is read by everyone
+      who can read the repository - on a public one, any signed-in user.
+    required: false
+    default: "false"
   github-token:
     description: Token that posts the comment; it needs pull-requests write. The gate's own process never sees it.
     required: false
@@ -110,6 +118,16 @@ outputs:
   report:
     description: File holding the comment as posted, also when it was not.
     value: ${{ steps.gate.outputs.report }}
+  html-report:
+    description: >-
+      File holding the run's HTML report when html-report is true and the gate reached a verdict;
+      empty otherwise.
+    value: ${{ steps.gate.outputs.html-report }}
+  html-report-artifact:
+    description: >-
+      Name of the artifact the report is uploaded under, auto-bi-gate-report-<run id>-<hex of the
+      bundle's digest>, when html-report names a file; empty otherwise.
+    value: ${{ steps.gate.outputs.html-report-artifact }}
 
 runs:
   using: composite
@@ -152,8 +170,19 @@ runs:
         DECISION_GATE_COMMENT: ${{ inputs.comment }}
         DECISION_GATE_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         DECISION_GATE_FAIL_ON: ${{ inputs.fail-on }}
+        DECISION_GATE_HTML_REPORT: ${{ inputs.html-report }}
         DECISION_GATE_GITHUB_TOKEN: ${{ inputs.github-token }}
         UV_PYTHON: ${{ inputs.python-version }}
       run: |
         export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/auto-bi-gate-venv"
         uv run --no-env-file --frozen --no-dev --project "$GITHUB_ACTION_PATH" python -I -X utf8 -m auto_bi.github_action
+
+    - name: Attach the run report
+      if: ${{ !cancelled() && steps.gate.outputs.html-report != '' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: ${{ steps.gate.outputs.html-report-artifact }}
+        path: ${{ steps.gate.outputs.html-report }}
+        if-no-files-found: error
+        overwrite: true

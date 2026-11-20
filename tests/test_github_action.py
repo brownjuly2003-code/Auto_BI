@@ -27,6 +27,7 @@ from auto_bi.github_action import (
     FLAG_INPUTS,
     OUTPUTS,
     PYTHON_FLAGS,
+    REPORT_NAME,
     CommentError,
     ConfigError,
     GitHub,
@@ -69,18 +70,24 @@ class Runner:
         comment: str | None = COMMENT,
         stdout: bytes = b"",
         stderr: bytes = b"",
+        page: bytes | None = None,
     ) -> None:
         self.code = code
         self.comment = comment
         self.stdout = stdout or _report()
         self.stderr = stderr
+        #: Bytes left as `REPORT_NAME` beside the comment, whether or not the report was asked.
+        self.page = page
         self.calls: list[tuple[list[str], dict[str, str]]] = []
 
     def __call__(self, argv: Sequence[str], env: Mapping[str, str]) -> tuple[int, bytes, bytes]:
         self.calls.append((list(argv), dict(env)))
-        target = next(arg for arg in argv if arg.startswith("--pr-comment="))
+        given = next(arg for arg in argv if arg.startswith("--pr-comment="))
+        target = Path(given.removeprefix("--pr-comment="))
         if self.comment is not None:
-            Path(target.removeprefix("--pr-comment=")).write_bytes(self.comment.encode("utf-8"))
+            target.write_bytes(self.comment.encode("utf-8"))
+        if self.page is not None:
+            (target.parent / REPORT_NAME).write_bytes(self.page)
         return self.code, self.stdout, self.stderr
 
 
@@ -225,6 +232,7 @@ def test_every_option_the_action_passes_is_one_verify_takes(
         ({"candidate": ""}, "candidate: no semantic ref given"),
         ({"contracts": "a.yaml\n-b.yaml"}, "contracts: '-b.yaml' begins with '-'"),
         ({"comment": "yes"}, "comment: 'yes' is neither true nor false"),
+        ({"html-report": "on"}, "html-report: 'on' is neither true nor false"),
         ({"fail-on": "always"}, "fail-on: 'always' is not one of block, review, never"),
     ],
 )
@@ -272,6 +280,24 @@ def test_a_pull_request_target_run_is_refused_before_the_gate(
 def test_comment_reads_true_and_false_in_any_case(tmp_path: Path) -> None:
     assert read_config(_environ(tmp_path, comment="FALSE")).comment is False
     assert read_config(_environ(tmp_path, comment=" True ")).comment is True
+
+
+def test_the_html_report_is_off_unless_asked_and_asked_for_beside_the_comment(
+    tmp_path: Path,
+) -> None:
+    off = read_config(_environ(tmp_path))
+    on = read_config(_environ(tmp_path, **{"html-report": " TRUE "}))
+    comment = tmp_path / "work" / "comment.md"
+
+    assert DEFAULTS["html-report"] == "false" and off.html_report is False
+    assert read_config(_environ(tmp_path, **{"html-report": "False"})).html_report is False
+    assert not [arg for arg in verify_argv(off, "ev", comment) if "html-report" in arg]
+    assert on.html_report is True
+    argv = verify_argv(on, "ev", comment)
+    assert argv[argv.index(f"--pr-comment={comment}") + 1 :][:2] == [
+        f"--html-report={tmp_path / 'work' / REPORT_NAME}",
+        "--json",
+    ]
 
 
 def test_the_gate_inherits_the_job_less_the_inputs_and_the_tokens() -> None:
@@ -994,3 +1020,220 @@ def test_the_gate_starts_isolated_with_its_streams_in_utf_8(
             },
         )
     ]
+
+
+# --- the run report ------------------------------------------------------------------------
+
+PAGE = b"<!DOCTYPE html>\n<html>the run report</html>\n"
+#: The artifact name of the stand-in gate's run: its run id and the hex of its digest.
+ARTIFACT = "auto-bi-gate-report-run-1-" + "a" * 64
+
+
+@pytest.mark.parametrize("evidence", ["", "out/evidence"])
+def test_the_report_asked_for_is_written_in_the_work_directory_and_named_by_its_output(
+    tmp_path: Path, evidence: str
+) -> None:
+    runner = Runner(code=4, page=PAGE)
+    env = _environ(tmp_path, evidence=evidence, **{"html-report": "true"})
+
+    assert main(env, transport=Transport(), runner=runner) == 4
+
+    outputs = _outputs(tmp_path / "output.txt")
+    assert list(outputs) == list(OUTPUTS)
+    workdir = Path(outputs["report"]).parent
+    assert workdir.parent == tmp_path / "runner"
+    assert outputs["html-report"] == str(workdir / REPORT_NAME)
+    assert Path(outputs["html-report"]).name == "run-report.html"
+    assert Path(outputs["html-report"]).read_bytes() == PAGE
+    assert outputs["html-report-artifact"] == ARTIFACT
+    argv = runner.calls[0][0]
+    assert f"--html-report={workdir / REPORT_NAME}" in argv
+    given = Path(outputs["evidence"]).resolve()
+    assert not (workdir / REPORT_NAME).resolve().is_relative_to(given)
+    assert outputs["evidence"] == (evidence or str(workdir / "evidence"))
+    assert (tmp_path / "summary.md").read_text(encoding="utf-8").count(COMMENT.rstrip("\n")) == 1
+
+
+@pytest.mark.parametrize(
+    ("asked", "code", "page", "named"),
+    [
+        ("true", 0, PAGE, True),
+        ("true", 3, PAGE, True),
+        ("true", 4, PAGE, True),
+        ("true", 2, PAGE, False),
+        ("true", 1, PAGE, False),
+        ("true", 4, None, False),
+        ("false", 4, PAGE, False),
+        ("", 4, PAGE, False),
+    ],
+)
+def test_the_html_report_output_names_a_file_only_of_a_verdict_asked_for_and_there(
+    tmp_path: Path, asked: str, code: int, page: bytes | None, named: bool
+) -> None:
+    runner = Runner(code=code, page=page)
+    env = _environ(tmp_path, **{"html-report": asked, "fail-on": "never"})
+
+    step = main(env, transport=Transport(), runner=runner)
+
+    outputs = _outputs(tmp_path / "output.txt")
+    workdir = Path(outputs["report"]).parent
+    assert outputs["html-report"] == (str(workdir / REPORT_NAME) if named else "")
+    assert outputs["html-report-artifact"] == (ARTIFACT if named else "")
+    assert step == (0 if code in (0, 3, 4) else 2)
+    assert outputs["exit-code"] == str(code)
+
+
+def test_the_action_attaches_the_report_decision_report_renders_of_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The real gate in a child process: its report is the bytes `decision report` writes."""
+    from auto_bi.cli import main as cli
+
+    env = _environ(tmp_path, comment="false", **_pilot(**{"html-report": "true"}))
+
+    assert main(env) == 4
+
+    outputs = _outputs(tmp_path / "output.txt")
+    page = Path(outputs["html-report"])
+    assert page.name == REPORT_NAME and page.parent == Path(outputs["report"]).parent
+    rendered = tmp_path / "rendered.html"
+    argv = ["decision", "report", outputs["evidence"], "--run", outputs["run-id"]]
+    assert cli([*argv, "--output", str(rendered)]) == 0
+    assert page.read_bytes() == rendered.read_bytes()
+    digest = outputs["evidence-digest"].removeprefix("sha256:")
+    assert outputs["html-report-artifact"] == f"auto-bi-gate-report-{outputs['run-id']}-{digest}"
+    out = capsys.readouterr().out
+    assert out.startswith("verdict: block (exit 4), run ")
+    _no_token(out)
+
+
+def test_the_html_report_input_changes_nothing_else_the_action_does(tmp_path: Path) -> None:
+    seen = {}
+    for asked in ("false", "true"):
+        root = tmp_path / asked
+        root.mkdir()
+        transport = Transport()
+        env = _environ(root, product=PRODUCT, **{"html-report": asked})
+        runner = Runner(code=3, page=PAGE)
+        step = main(env, transport=transport, runner=runner)
+        outputs = _outputs(root / "output.txt")
+        workdir = Path(outputs.pop("report")).parent
+        assert outputs.pop("evidence") == str(workdir / "evidence")
+        named = outputs.pop("html-report")
+        assert named == ("" if asked == "false" else str(workdir / REPORT_NAME))
+        assert outputs.pop("html-report-artifact") == ("" if asked == "false" else ARTIFACT)
+        gate_env = runner.calls[0][1]
+        assert not {"GITHUB_TOKEN", env_name("github-token")} & set(gate_env)
+        _no_token(json.dumps(gate_env))
+        posted = [(method, document) for method, _, document, _ in transport.requests]
+        seen[asked] = (step, outputs, (root / "summary.md").read_bytes(), posted)
+
+    assert seen["false"] == seen["true"]
+
+
+PILOTS = Path(__file__).resolve().parents[1] / "docs" / "pilot"
+
+
+def test_two_bundles_of_one_run_id_are_two_artifacts_and_one_bundle_is_one(
+    tmp_path: Path,
+) -> None:
+    """The control and the result-drift pilots check one change against other results: one
+    run id, two bundles, two verdicts."""
+    from auto_bi.evidence.inspect import inspect_bundle
+    from auto_bi.evidence.store import FilesystemArtifactStore
+
+    names = []
+    for index, pilot in enumerate(["ch-control", "ch-result-drift", "ch-control"]):
+        evidence = PILOTS / f"2026-08-25-{pilot}" / "evidence"
+        (run,) = [path.name for path in evidence.iterdir()]
+        inspection = inspect_bundle(FilesystemArtifactStore(evidence), run)
+        stdout = json.dumps(
+            {
+                "verdict": "block",
+                "run_id": inspection.run_id,
+                "evidence_digest": inspection.manifest_digest,
+            }
+        ).encode()
+        root = tmp_path / str(index)
+        root.mkdir()
+        runner = Runner(code=4, page=PAGE, stdout=stdout)
+        env = _environ(root, **{"html-report": "true"})
+        assert main(env, transport=Transport(), runner=runner) == 4
+        name = _outputs(root / "output.txt")["html-report-artifact"]
+        digest = inspection.manifest_digest.removeprefix("sha256:")
+        assert name == f"auto-bi-gate-report-{inspection.run_id}-{digest}"
+        assert not set(name) & set('":<>|*?\\/\r\n')
+        names.append((inspection.run_id, name))
+
+    assert names[0][0] == names[1][0]
+    assert names[0][1] != names[1][1]
+    assert names[0] == names[2]
+
+
+def test_a_report_file_the_filesystem_cannot_check_is_one_not_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    is_file = Path.is_file
+
+    def refusing(self: Path) -> bool:
+        if self.name == REPORT_NAME:
+            raise PermissionError(13, "Permission denied")
+        return is_file(self)
+
+    seen = {}
+    for asked in ("false", "true"):
+        root = tmp_path / asked
+        root.mkdir()
+        transport = Transport()
+        env = _environ(root, product=PRODUCT, **{"html-report": asked})
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "is_file", refusing)
+            step = main(env, transport=transport, runner=Runner(code=4, page=PAGE))
+        outputs = _outputs(root / "output.txt")
+        workdir = Path(outputs.pop("report")).parent
+        assert outputs.pop("evidence") == str(workdir / "evidence")
+        posted = [(method, document) for method, _, document, _ in transport.requests]
+        seen[asked] = (step, outputs, (root / "summary.md").read_bytes(), posted)
+
+    assert seen["true"][1]["html-report"] == seen["true"][1]["html-report-artifact"] == ""
+    assert seen["false"] == seen["true"]
+
+
+def test_a_report_the_gate_could_not_write_posts_a_comment_without_a_verdict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both parts: the action over the real `decision verify`, run in this process with a
+    filesystem that refuses the report."""
+    import os
+
+    from auto_bi.cli import main as cli
+
+    replace = os.replace
+
+    def refuse(source: str, target: str) -> None:
+        if Path(target).name == REPORT_NAME:
+            raise OSError(28, "No space left on device")
+        replace(source, target)
+
+    def in_process(argv: Sequence[str], env: Mapping[str, str]) -> tuple[int, bytes, bytes]:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", refuse)
+            code = cli(list(argv))
+        captured = capsys.readouterr()
+        return code, captured.out.encode("utf-8"), captured.err.encode("utf-8")
+
+    env = _environ(tmp_path, **_pilot(**{"html-report": "true"}))
+    transport = Transport()
+
+    assert main(env, transport=transport, runner=in_process) == 2
+
+    outputs = _outputs(tmp_path / "output.txt")
+    assert outputs["exit-code"] == "2" and outputs["verdict"] == ""
+    assert outputs["html-report"] == outputs["html-report-artifact"] == ""
+    page = Path(outputs["report"]).parent / REPORT_NAME
+    reason = f"cannot write --html-report {page}: [Errno 28] No space left on device"
+    core = render_pull_request_failure(reason)
+    body = comment_body(marker_for(PRODUCT), core, run_context(env))
+    assert transport.requests[-1][2] == {"body": body}
+    assert (tmp_path / "summary.md").read_text(encoding="utf-8") == body
+    assert not page.exists()

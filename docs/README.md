@@ -94,6 +94,7 @@ baseline. DecisionOps запускается из checkout как `autobi-agent`
 | [repeated-delivery-entries](specs/repeated-delivery-entries.md) | An entry repeated in the delivery of a decision product |
 | [repeated-metric-contracts](specs/repeated-metric-contracts.md) | Two contracts of one metric id in a semantic ref |
 | [result-reconciliation](specs/result-reconciliation.md) | Reconciliation of a supplied result against its expected result |
+| [run-report](specs/run-report.md) | A static HTML report of an evidence bundle |
 | [run-identity](specs/run-identity.md) | Run identity — the idempotency key covers every static gate input |
 | [schema-refused-products](specs/schema-refused-products.md) | The run of a product its schema refuses says why |
 | [stated-run-facts](specs/stated-run-facts.md) | What a command line states of a run |

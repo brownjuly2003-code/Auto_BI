@@ -280,6 +280,13 @@ def main(argv: list[str] | None = None) -> int:
         help="Also write the run's pull-request comment (Markdown) to this file, outside the "
         "evidence directory; written when the run stops before a verdict too",
     )
+    verify.add_argument(
+        "--html-report",
+        default=None,
+        help="Also write the static HTML report of the run's bundle — the one `decision report` "
+        "renders — to this file, outside the evidence directory; only for a run that reaches "
+        "a verdict",
+    )
 
     evidence = decision_sub.add_parser(
         "evidence",
@@ -303,6 +310,29 @@ def main(argv: list[str] | None = None) -> int:
     )
     evidence.add_argument(
         "--json", action="store_true", help="Emit the inspection as JSON and nothing else"
+    )
+
+    report = decision_sub.add_parser(
+        "report",
+        help="Render a static HTML report of a bundle that passes `decision evidence`",
+    )
+    report.add_argument("path", help="Evidence directory, or one run directory inside it")
+    report.add_argument(
+        "--output",
+        required=True,
+        help="HTML file the report is written to, outside the evidence directory",
+    )
+    report.add_argument("--run", default="", help="Run id, when the directory holds several")
+    report.add_argument(
+        "--expect-digest",
+        default="",
+        help="Manifest digest the bundle must have; a mismatch blocks and writes no report",
+    )
+    report.add_argument(
+        "--trust-key",
+        action="append",
+        default=[],
+        help="Trusted Ed25519 public-key PEM; repeat during key rotation",
     )
 
     pin = decision_sub.add_parser(
@@ -440,6 +470,8 @@ def main(argv: list[str] | None = None) -> int:
             return _decision_verify(args)
         if args.decision_command == "evidence":
             return _decision_evidence(args)
+        if args.decision_command == "report":
+            return _decision_report(args)
         if args.decision_command == "pin":
             return _decision_pin(args)
         if args.decision_command == "investigate":
@@ -971,22 +1003,42 @@ def _decision_verify(args: argparse.Namespace) -> int:
     directory, lies in no directory or lies under the evidence directory is refused before
     the run; a write the filesystem refuses after the run ends the command with exit 2, the
     verdict printed above the error.
+
+    `--html-report` writes the report `decision report` renders of the run's bundle (ADR 0013,
+    E7), read back from the evidence directory under the digest the run reported and, for a
+    signed run, through the key that signed it. Its path is refused before the run as the
+    comment's is, and so is the path of the comment itself. A run that stops before a verdict
+    writes no report. After a verdict, the comment and the report are both rendered before
+    either is written, the report first: a report that cannot be rendered or written ends the
+    command with exit 2 and writes, in place of the verdict's comment, the comment that says
+    why. The verdict does not decide whether the report is written, and standard output is the
+    same with the option and without it. An empty `--html-report` is refused before the run.
     """
     from datetime import UTC, datetime
 
     from auto_bi.decision.use_cases import VerifyError, VerifyRequest, verify
     from auto_bi.evidence.inspect import EvidenceReadError
     from auto_bi.evidence.signing import EvidenceSignatureError, load_ed25519_signer
+    from auto_bi.evidence.store import FilesystemArtifactStore
     from auto_bi.verification.model import EXIT_ERROR, exit_code_for
     from auto_bi.verification.pull_request import comment_for_run, render_pull_request_failure
+    from auto_bi.verification.run_report import UnverifiedBundleError, report_for_bundle
 
     comment = args.pr_comment
-    if comment:
-        try:
-            _check_comment_target(comment, args.evidence)
-        except VerifyError as exc:
-            _say_error(exc)
-            return EXIT_ERROR
+    html_report = args.html_report
+    try:
+        if comment:
+            _check_output_target("--pr-comment", comment, args.evidence, "comment")
+        if html_report == "":
+            # An empty variable in `--html-report="$REPORT"` asks for a report nowhere.
+            raise VerifyError("--html-report names no file")
+        if html_report:
+            _check_output_target("--html-report", html_report, args.evidence, "report")
+        if comment and html_report:
+            _check_distinct_outputs("--html-report", html_report, "--pr-comment", comment)
+    except VerifyError as exc:
+        _say_error(exc)
+        return EXIT_ERROR
     created_at = args.created_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         signer = load_ed25519_signer(args.signing_key) if args.signing_key else None
@@ -1011,7 +1063,7 @@ def _decision_verify(args: argparse.Namespace) -> int:
     except (VerifyError, EvidenceSignatureError) as exc:
         _say_error(exc)
         if comment:
-            _write_comment(comment, render_pull_request_failure(str(exc)))
+            _write_output("--pr-comment", comment, render_pull_request_failure(str(exc)))
         return EXIT_ERROR
 
     if args.json:
@@ -1023,6 +1075,7 @@ def _decision_verify(args: argparse.Namespace) -> int:
         _say(f"run      {report.run_id}  evidence {report.evidence_digest}")
         _say(f"status   {report.operational_status.value}")
         _say(f"verdict: {report.verdict.value} ({len(report.blocking())} blocking check(s))")
+    text = None
     if comment:
         try:
             text = comment_for_run(report, args.evidence, verifier=signer)
@@ -1031,19 +1084,46 @@ def _decision_verify(args: argparse.Namespace) -> int:
             # would state what nobody can find in it.
             reason = f"cannot read the run's evidence back for --pr-comment: {exc}"
             _say_error(reason)
-            _write_comment(comment, render_pull_request_failure(reason))
+            _write_output("--pr-comment", comment, render_pull_request_failure(reason))
             return EXIT_ERROR
-        if not _write_comment(comment, text):
+    page = None
+    if html_report:
+        try:
+            page = report_for_bundle(
+                FilesystemArtifactStore(args.evidence),
+                report.run_id,
+                expected_digest=report.evidence_digest,
+                verifier=signer,
+            ).text
+        except (UnverifiedBundleError, EvidenceReadError, ValueError) as exc:
+            # Exit 2 says the run has no verdict to stand on: the comment says the same.
+            reason = f"cannot read the run's evidence back for --html-report: {exc}"
+            _say_error(reason)
+            if comment:
+                _write_output("--pr-comment", comment, render_pull_request_failure(reason))
             return EXIT_ERROR
+    if page is not None:
+        failure = _write_failure("--html-report", html_report, page)
+        if failure is not None:
+            # As for a report that cannot be rendered: no verdict to stand on, and the
+            # comment says so in place of the verdict's.
+            _say_error(failure)
+            if comment:
+                _write_output("--pr-comment", comment, render_pull_request_failure(failure))
+            return EXIT_ERROR
+    if text is not None and not _write_output("--pr-comment", comment, text):
+        return EXIT_ERROR
     return exit_code_for(report.verdict)
 
 
-def _check_comment_target(value: str, evidence: str) -> None:
-    """Refuse a `--pr-comment` file the comment could not be written to, before the run.
+def _check_output_target(option: str, value: str, evidence: str, noun: str) -> None:
+    """Refuse a file *option* names that its *noun* could not be written to, before any read.
 
-    The comment is no evidence: written into the evidence directory it would lie among the
-    files of a bundle — or over one of them — so a path under it is refused too, however
-    it is spelled: through a link, or in another case where the filesystem folds case.
+    The comment of `--pr-comment` and the report of `decision report` are no evidence:
+    written into the evidence directory either would lie among the files of a bundle — or
+    over one of them — so a path under it is refused too, however it is spelled: through a
+    link, or in another case where the filesystem folds case. A link at the output itself is
+    refused when it lies in the evidence, wherever it leads: the write replaces the link.
     """
     from pathlib import Path
 
@@ -1054,29 +1134,88 @@ def _check_comment_target(value: str, evidence: str) -> None:
     shown = filesystem.display_path(path)
     try:
         if filesystem.is_dir(path):
-            raise VerifyError(f"--pr-comment {shown} is a directory")
+            raise VerifyError(f"{option} {shown} is a directory")
         if not filesystem.is_dir(path.parent):
             raise VerifyError(
-                f"--pr-comment {shown}: there is no directory "
-                f"{filesystem.display_path(path.parent)}"
+                f"{option} {shown}: there is no directory {filesystem.display_path(path.parent)}"
             )
-        resolved, root = path.resolve(), Path(evidence).resolve()
+        root = Path(evidence).resolve()
         identity = filesystem.file_identity(root)
-        inside = resolved.is_relative_to(root) or (
-            identity is not None
-            and any(filesystem.file_identity(folder) == identity for folder in resolved.parents)
+        # Both the file a link at *path* leads to and the place `os.replace` puts the file —
+        # the link itself, in the directory it lies in — must lie outside the evidence.
+        places = (path.resolve(), path.parent.resolve() / path.name)
+        inside = any(
+            place.is_relative_to(root)
+            or (
+                identity is not None
+                and any(filesystem.file_identity(folder) == identity for folder in place.parents)
+            )
+            for place in places
         )
     # Python 3.12 answers a loop of links with RuntimeError; later versions do not.
     except (OSError, RuntimeError, ValueError) as exc:
-        raise VerifyError(f"cannot write --pr-comment {shown}: {exc}") from None
+        raise VerifyError(f"cannot write {option} {shown}: {exc}") from None
     if inside:
         raise VerifyError(
-            f"--pr-comment {shown} is inside the evidence directory, and the comment is no evidence"
+            f"{option} {shown} is inside the evidence directory, and the {noun} is no evidence"
         )
 
 
-def _write_comment(value: str, text: str) -> bool:
-    """Write the comment whole or not at all — a reader never posts half of one — as UTF-8."""
+def _check_distinct_outputs(option: str, value: str, other_option: str, other: str) -> None:
+    """Refuse *value* when it may name the file *other* names: one write would replace the other.
+
+    Each path is taken at both places `_check_output_target` looks at — the file a link at it
+    leads to, and the path's own name in its resolved directory. Two places are one file when
+    their names are equal without case and without trailing dots and spaces, on every
+    filesystem, and their directories are one path or one directory (`filesystem.file_identity`).
+    """
+    from pathlib import Path
+
+    from auto_bi import filesystem
+    from auto_bi.decision.use_cases import VerifyError
+
+    def places(text: str) -> tuple[Path, Path]:
+        path = Path(text)
+        return path.resolve(), path.parent.resolve() / path.name
+
+    def one_file(first: Path, second: Path) -> bool:
+        # Win32 drops trailing dots and spaces: `x.md.` and `x.md ` are the file `x.md`.
+        if first.name.rstrip(" .").casefold() != second.name.rstrip(" .").casefold():
+            return False
+        if first.parent == second.parent:
+            return True
+        identity = filesystem.file_identity(first.parent)
+        return identity is not None and identity == filesystem.file_identity(second.parent)
+
+    shown = filesystem.display_path(value)
+    try:
+        clash = any(one_file(mine, theirs) for mine in places(value) for theirs in places(other))
+    # Python 3.12 answers a loop of links with RuntimeError; later versions do not.
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise VerifyError(f"cannot write {option} {shown}: {exc}") from None
+    if clash:
+        raise VerifyError(
+            f"{option} {shown} names the file {other_option} names, and one would replace the other"
+        )
+
+
+def _write_output(option: str, value: str, text: str) -> bool:
+    """Write *text* as `_write_failure` does; a refusal is said as one `error:` line."""
+    failure = _write_failure(option, value, text)
+    if failure is not None:
+        _say_error(failure)
+        return False
+    return True
+
+
+def _write_failure(option: str, value: str, text: str) -> str | None:
+    """Write *text* whole or not at all — a reader never gets half of it — as UTF-8; say why
+    not, or None.
+
+    The file is put where `_check_output_target` looked: the path's own name in its resolved
+    directory. The temporary file and the move both use that one place, so a `..` after a link
+    is not folded away by `tempfile`'s lexical `abspath` into another directory.
+    """
     import contextlib
     import os
     import tempfile
@@ -1086,21 +1225,70 @@ def _write_comment(value: str, text: str) -> bool:
 
     path = Path(value)
     try:
+        place = path.parent.resolve() / path.name
         handle, temporary = tempfile.mkstemp(
-            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+            dir=place.parent, prefix=f".{place.name}.", suffix=".tmp"
         )
         try:
             with os.fdopen(handle, "wb") as stream:
                 stream.write(text.encode("utf-8"))
-            os.replace(temporary, path)
+            os.replace(temporary, place)
         except BaseException:
             with contextlib.suppress(OSError):
                 os.unlink(temporary)
             raise
-    except (OSError, ValueError) as exc:
-        _say_error(f"cannot write --pr-comment {filesystem.display_path(path)}: {exc}")
-        return False
-    return True
+    # `resolve()` on Python 3.12 answers links that lead to each other with RuntimeError.
+    except (OSError, RuntimeError, ValueError) as exc:
+        return f"cannot write {option} {filesystem.display_path(path)}: {exc}"
+    return None
+
+
+def _decision_report(args: argparse.Namespace) -> int:
+    """`auto_bi decision report` — the static HTML report of a bundle (ADR 0013, E7).
+
+    Only a bundle `decision evidence` exits 0 for, with the same `--run`, `--expect-digest`
+    and `--trust-key`, gets a report; any other ends with the code that command would give,
+    and an `--output` file already there is left as it was. The bundle is only read.
+    """
+    from auto_bi import filesystem
+    from auto_bi.decision.use_cases import VerifyError, locate_evidence
+    from auto_bi.evidence.inspect import EvidenceReadError
+    from auto_bi.evidence.signing import EvidenceSignatureError, load_ed25519_trust_store
+    from auto_bi.verification.model import EXIT_ERROR, exit_code_for
+    from auto_bi.verification.run_report import (
+        REPORT_RENDERER_VERSION,
+        UnverifiedBundleError,
+        report_for_bundle,
+    )
+
+    try:
+        _check_output_target("--output", args.output, args.path, "report")
+    except VerifyError as exc:
+        _say_error(exc)
+        return EXIT_ERROR
+    try:
+        verifier = load_ed25519_trust_store(args.trust_key) if args.trust_key else None
+        location = locate_evidence(args.path, args.run)
+        report = report_for_bundle(
+            location.store,
+            location.run_id,
+            expected_digest=args.expect_digest or None,
+            verifier=verifier,
+        )
+    except UnverifiedBundleError as exc:
+        _say_error(exc)
+        return exit_code_for(exc.inspection.verdict)
+    except (VerifyError, EvidenceReadError, EvidenceSignatureError) as exc:
+        _say_error(exc)
+        return EXIT_ERROR
+    if not _write_output("--output", args.output, report.text):
+        return EXIT_ERROR
+    inspection = report.inspection
+    _say_one_line(
+        f"wrote {filesystem.display_path(args.output)}  run {inspection.run_id}  "
+        f"digest {inspection.manifest_digest}  renderer {REPORT_RENDERER_VERSION}"
+    )
+    return 0
 
 
 def _decision_evidence(args: argparse.Namespace) -> int:
