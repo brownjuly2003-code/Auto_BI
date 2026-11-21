@@ -393,6 +393,80 @@ def test_again_keeps_no_outcome_of_an_artifact_the_reader_no_longer_reads(tmp_pa
     }
 
 
+def _surveyed(tmp_path: Path, dialect: str) -> tuple[Path, Path, dict[str, Any]]:
+    """A record of the corpus artifact of `dialect`, as `public` would make it, and the artifact
+    kept beside it."""
+    artifact, out = tmp_path / dialect / "semantic_manifest.json", tmp_path / f"{dialect}.json"
+    artifact.parent.mkdir()
+    artifact.write_bytes(RAW[dialect])
+    made = {"source": "here@1", **SCRIPT._resolved(RAW[dialect])}
+    out.write_text(json.dumps(made), encoding="utf-8", newline="\n")
+    return out, artifact, made
+
+
+@pytest.mark.parametrize(
+    ("dialect", "line"),
+    [
+        (
+            "legacy",
+            "c_legacy_expr_0\t$.semantic_models[0].measures[8].expr"
+            '\tgap.external_construct_unsupported\tsum\t"revenue - gross_margin"',
+        ),
+        (
+            "legacy",
+            "c_legacy_metric_expr\t$.metrics[39].type_params.expr"
+            '\tgap.external_construct_unsupported\t-\t"gross_margin"',
+        ),
+        (
+            "v2",
+            "c_v2_expr_0\t$.metrics[13].type_params.expr"
+            '\tgap.external_construct_unsupported\tsum\t"revenue - gross_margin"',
+        ),
+    ],
+)
+def test_survey_prints_the_expression_gaps_of_a_record_from_its_artifact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    dialect: str,
+    line: str,
+) -> None:
+    """ADR 0013, E6a: each gap at an expression, in the record's order — the metric, the path,
+    the code, the aggregation of what holds the expression, the expression as the artifact
+    writes it — and a count; dbt is not run, and the record stays as it is."""
+    calls = _dbt_answering(monkeypatch)
+    out, artifact, made = _surveyed(tmp_path, dialect)
+    before = out.read_bytes()
+    argv = ["survey", "--record", str(out), "--artifact", str(artifact)]
+    assert SCRIPT.main(argv) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert line in printed
+    assert calls == []
+    assert out.read_bytes() == before
+    gaps = [
+        (metric, gap["path"], gap["code"])
+        for metric, outcome in made["outcomes"].items()
+        for gap in outcome["gaps"]
+        if gap["path"].endswith(".expr")
+    ]
+    assert [tuple(row.split("\t")[:3]) for row in printed[:-1]] == gaps
+    metrics = len({metric for metric, _, _ in gaps})
+    assert printed[-1] == (
+        f"# {len(gaps)} expression gaps in {metrics} of {len(made['outcomes'])} metrics"
+    )
+    # the same twice: nothing in it depends on the run
+    assert SCRIPT.main(argv) == 0
+    assert capsys.readouterr().out.splitlines() == printed
+
+
+def test_survey_takes_only_the_artifact_the_record_names(tmp_path: Path) -> None:
+    out, _, _ = _surveyed(tmp_path, "legacy")
+    other = tmp_path / "other.json"
+    other.write_bytes(RAW["v2"])
+    with pytest.raises(SystemExit, match="is not the artifact"):
+        SCRIPT.survey(out, other)
+
+
 def test_public_fetches_no_packages_a_project_has_none_of(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

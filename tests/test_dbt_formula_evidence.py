@@ -46,9 +46,9 @@ CREATED_AT = "2026-11-06T12:00:00Z"
 #: Each case of the pilot: the candidate semantic ref, its artifact, the run under
 #: `evidence/<case>` and the exit of `decision verify`.
 CASES = {
-    "repinned": ("candidate-repinned", CANDIDATE_ARTIFACT, "run-e23e38f3ac97c372", 4),
-    "drift": ("candidate-drift", CANDIDATE_ARTIFACT, "run-cc8e5f007973e73b", 4),
-    "control": ("base", BASE_ARTIFACT, "run-84450b6b40f468dc", 0),
+    "repinned": ("candidate-repinned", CANDIDATE_ARTIFACT, "run-35ddf8023e902e9f", 4),
+    "drift": ("candidate-drift", CANDIDATE_ARTIFACT, "run-53a21be1e6cc7657", 4),
+    "control": ("base", BASE_ARTIFACT, "run-c8d4ae9b8179c7f9", 0),
 }
 RUN = CASES["repinned"][2]
 

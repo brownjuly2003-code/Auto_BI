@@ -27,7 +27,11 @@ contract decides — the grain table, the event time column — are the contract
 the project's (``tests/test_dbt_public.py``). Like every dbt call here, it runs with
 ``--no-version-check``: a project that requires another dbt is read by this one all the same.
 ``again`` reads and resolves the kept artifact of such a record anew, dbt not run, once the
-reader or the resolver has changed; the artifact must be the one the record names.
+reader or the resolver has changed; the artifact must be the one the record names. ``survey``
+reads the record and that artifact and writes nothing: for each metric, in the record's order,
+a line per gap whose path ends in ``.expr`` — the metric, the path, the code, the ``agg`` of
+what holds the expression (``-`` where it holds none) and the expression as the artifact writes
+it, a JSON string — then a count (ADR 0013, E6a).
 
 Steps (the Mac stand)::
 
@@ -36,6 +40,7 @@ Steps (the Mac stand)::
         [--flag NAME=JSON ...] \\
         --source "REPOSITORY@REVISION" --out RECORD [--artifact ARTIFACT]
     python scripts/dbt_corpus.py again --record RECORD --artifact ARTIFACT
+    python scripts/dbt_corpus.py survey --record RECORD --artifact ARTIFACT
 
 ``DBT`` is the ``dbt`` of an environment with dbt-core and dbt-postgres. No database is
 reached: ``dbt parse`` alone, after ``dbt deps`` for a public project with packages, which
@@ -1293,16 +1298,67 @@ def _write(out: Path, record: dict[str, Any]) -> None:
     )
 
 
-def again(record: Path, artifact: Path) -> int:
-    """Read and resolve again the artifact a public record was made from, kept with `public
-    --artifact`: dbt is not run, and what the record says of dbt and the project stays. The
-    artifact must be the one the record names."""
+def _made_from(record: Path, artifact: Path) -> tuple[dict[str, Any], bytes]:
+    """The record and the artifact it was made from; another artifact is refused."""
     found = json.loads(record.read_bytes())
     raw = artifact.read_bytes()
     if found.get("artifact") != digest_bytes(raw):
         raise SystemExit(f"{artifact} is not the artifact {record} was made from")
+    return found, raw
+
+
+def again(record: Path, artifact: Path) -> int:
+    """Read and resolve again the artifact a public record was made from, kept with `public
+    --artifact`: dbt is not run, and what the record says of dbt and the project stays. The
+    artifact must be the one the record names."""
+    found, raw = _made_from(record, artifact)
     kept = {key: value for key, value in found.items() if key not in ("problems", "outcomes")}
     _write(record, {**kept, **_resolved(raw)})
+    return 0
+
+
+#: One step of a gap's path: a key, or an index in a list.
+_PATH_STEP = re.compile(r"\.([A-Za-z_][A-Za-z0-9_]*)|\[([0-9]+)\]")
+
+
+def _at(document: Any, path: str) -> Any:
+    """What stands at a gap's path (`$.metrics[3].type_params.expr`) in the artifact."""
+    node = document
+    for key, index in _PATH_STEP.findall(path.removeprefix("$")):
+        node = node[key] if key else node[int(index)]
+    return node
+
+
+def _owner_agg(owner: Any) -> str:
+    """The aggregation of what holds an expression: a measure's `agg`, or the one a V2 simple
+    metric keeps in `metric_aggregation_params`; `-` for none."""
+    if not isinstance(owner, dict):
+        return "-"
+    params = owner.get("metric_aggregation_params")
+    agg = owner.get("agg") or (params.get("agg") if isinstance(params, dict) else None)
+    return str(agg) if agg else "-"
+
+
+def survey(record: Path, artifact: Path) -> int:
+    """Print the expression gaps of a public record, read from the artifact it was made from:
+    dbt is not run, and the record is not changed."""
+    found, raw = _made_from(record, artifact)
+    document = json.loads(raw)
+    lines: list[str] = []
+    metrics: set[str] = set()
+    for metric, outcome in found.get("outcomes", {}).items():
+        for gap in outcome["gaps"]:
+            path = gap["path"]
+            if not path.endswith(".expr"):
+                continue
+            owner = _at(document, path.rsplit(".", 1)[0])
+            expression = json.dumps(_at(document, path), ensure_ascii=False)
+            lines.append("\t".join((metric, path, gap["code"], _owner_agg(owner), expression)))
+            metrics.add(metric)
+    for line in lines:
+        print(line)
+    total = len(found.get("outcomes", {}))
+    print(f"# {len(lines)} expression gaps in {len(metrics)} of {total} metrics")
     return 0
 
 
@@ -1359,9 +1415,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     rereading.add_argument("--record", type=Path, required=True)
     rereading.add_argument("--artifact", type=Path, required=True)
+    surveying = commands.add_parser(
+        "survey", help="print the expression gaps of a public record, read from its artifact"
+    )
+    surveying.add_argument("--record", type=Path, required=True)
+    surveying.add_argument("--artifact", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "again":
         return again(args.record, args.artifact)
+    if args.command == "survey":
+        return survey(args.record, args.artifact)
     if args.command == "public":
         names = [name for name, _ in args.flag]
         if len(set(names)) != len(names):

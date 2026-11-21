@@ -4,7 +4,9 @@ A model declares a column's type as free text, and an engine takes many spelling
 type. `dwh.physical` compares the declared type with the one the engine's catalog holds by
 the name the engine prints for it — `format_type` on a PostgreSQL kernel, `system.columns`
 on ClickHouse — so another spelling of the same type is not a change of type (ADR 0010, F2;
-ADR 0012, D1).
+ADR 0012, D1). The parity classes of `semantic.metricflow_formula` and the exactness of a ratio
+term in `verification.sql_contract` read a declared type by the same name (ADR 0013, E6a), so
+the module lives in `semantic`, which both read and which reads nothing of `verification`.
 
 The rules are the engines', not the manuals': each spelling the tests read as another name of a
 type is created live and read back the way the probe reads it
@@ -319,7 +321,8 @@ def _pg_precision(parts: list[str]) -> int | None:
 
 # --- ClickHouse --------------------------------------------------------------------------
 
-_CH_INTEGERS = frozenset(
+#: The integer types, signed and unsigned, by the names `system.columns` prints.
+CLICKHOUSE_INTEGERS = frozenset(
     f"{sign}Int{bits}" for sign in ("", "U") for bits in (8, 16, 32, 64, 128, 256)
 )
 _CH_FLOATS = frozenset({"Float32", "Float64"})
@@ -332,7 +335,7 @@ _CH_DECIMAL_N = {"Decimal32": 9, "Decimal64": 18, "Decimal128": 38, "Decimal256"
 _CH_FAMILIES = {
     name.upper(): name
     for name in (
-        *_CH_INTEGERS,
+        *CLICKHOUSE_INTEGERS,
         *_CH_FLOATS,
         *_CH_PLAIN,
         *_CH_WRAPPERS,
@@ -438,21 +441,27 @@ class _Unread(Exception):
     """The spelling is not one the rules read."""
 
 
-def _ch_type(spelling: str) -> str:
+def clickhouse_type(spelling: str) -> str | None:
     """A ClickHouse type as `system.columns` prints it, from the spellings of it the rules read:
     `BIGINT` is `Int64`, `INT(11) UNSIGNED` is `UInt32`, `VARCHAR(255)` is `String`,
     `DOUBLE` is `Float64`, `DECIMAL` is `Decimal(10, 0)`, `Decimal64(4)` is `Decimal(18, 4)`,
     `TIMESTAMP(3)` is `DateTime64(3)`, `Nullable(BIGINT)` is `Nullable(Int64)`. A family name
-    is read in any case, as the comparison read every name before D1."""
-    text = _blanks(spelling, *_CH_QUOTES)
+    is read in any case, as the comparison read every name before D1. `None` where the rules do
+    not read the spelling: a name printed as written could then be one the gate cannot place."""
     try:
-        tokens = _ch_tokens(text)
+        tokens = _ch_tokens(_blanks(spelling, *_CH_QUOTES))
         node, end = _ch_parse(tokens, 0, 0)
         if end != len(tokens) or not isinstance(node, _Type):
             raise _Unread
         return _ch_render(node)
     except _Unread:
-        return text
+        return None
+
+
+def _ch_type(spelling: str) -> str:
+    """`clickhouse_type`, or the spelling as written, blanks collapsed."""
+    found = clickhouse_type(spelling)
+    return _blanks(spelling, *_CH_QUOTES) if found is None else found
 
 
 def _ch_tokens(text: str) -> list[tuple[str, str]]:
@@ -520,7 +529,7 @@ def _ch_render(node: _Type) -> str:
     if family is None:  # a trailing word is part of the name: only integers have one
         raise _Unread
     args = node.args
-    if family in _CH_INTEGERS or family == "String":
+    if family in CLICKHOUSE_INTEGERS or family == "String":
         # a display width, as MySQL writes it: the engine takes it and keeps none
         if not args or (len(args) == 1 and _ch_unsigned(args[0]) is not None):
             return family

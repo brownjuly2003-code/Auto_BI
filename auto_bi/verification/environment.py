@@ -113,12 +113,12 @@ from auto_bi.decision.spec import DecisionProductSpec
 from auto_bi.engine import is_known_engine, sqlglot_dialect
 from auto_bi.refs import ContractRef
 from auto_bi.scalars import Duration, NonBlankText, Timestamp, duration_seconds
+from auto_bi.semantic.column_types import compared_name
 from auto_bi.semantic.gateway import MetricNode, SemanticSnapshot, TableNode
 from auto_bi.semantic.metric_contract import MetricBudget
 from auto_bi.semantic.model import DataClassification
 from auto_bi.severity import Severity
 from auto_bi.strict import StrictModel
-from auto_bi.verification.column_types import compared_name
 from auto_bi.verification.sql_contract import compile_metric_queries
 
 #: `server_version_num` of PostgreSQL 9.5, the first kernel with row-level security.

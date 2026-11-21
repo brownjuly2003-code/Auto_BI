@@ -707,7 +707,7 @@ Content address статического входа — digest его точно
 читался как гранёный сегодняшним правилом. Добавление **новой** проверки — не такой случай:
 ни один прежний `CheckResult` ею не переоценивается, а от чтения bundle без неё как полной
 верификации защищает как раз verifier version. Текущие значения:
-`VERIFIER_VERSION=140`, `CHECK_VERSION=86`.
+`VERIFIER_VERSION=141`, `CHECK_VERSION=87`.
 
 `reports/summary.md` отдельно называет `other_product_issues` из `contracts.validate`,
 с source/code/reported severity/subject/message и явным пояснением, что они не влияют
@@ -2533,7 +2533,7 @@ varying(n)`, `timestamp` — `timestamp without time zone`, `float(p)`, `numeric
 читается через `format_type`, как её читает проба.
 
 D1 (verifier 135, check 85, ADR 0012) доводит правило до имени, которое печатает движок, и на
-ClickHouse: модуль `verification/column_types.py` читает объявленное написание в имя
+ClickHouse: модуль `semantic/column_types.py` (до E6a — `verification/column_types.py`) читает объявленное написание в имя
 `system.columns` (`BIGINT` — `Int64`, `INT(11) UNSIGNED` — `UInt32`, `DECIMAL(18,2)` —
 `Decimal(18, 2)`, `Decimal64(4)` — `Decimal(18, 4)`, `TIMESTAMP(3)` — `DateTime64(3)`, обёртки
 `Nullable`/`LowCardinality`/`Array`/`Map` насквозь) и в имя `format_type` на ядре PostgreSQL
@@ -2549,8 +2549,13 @@ ClickHouse — токены и рекурсивный спуск с предел
 сравнивается в нижнем регистре, как его сворачивает грамматика). До D1 сравнение убирало все пробелы и регистр и
 внутри строк, и `Enum8('a' = 1)` сходился с `Enum8('A' = 1)` — другим типом. Таблица имён
 сверена живьём на ClickHouse 24.8, PostgreSQL 16 и ядре 9.4.26. Тем же именем `sql.compile`
-решает, точен ли член доли на PostgreSQL; на ClickHouse — написание, как классы паритета
-(расхождение — запись бэклога для D4).
+решает, точен ли член доли на PostgreSQL. С E6a (verifier 141, check 87, ADR 0013) тем же
+именем читают тип и классы паритета dbt-формул, и член доли на ClickHouse — точен ли он и
+nullable ли: `BIGINT`, `DECIMAL(18,2)`, `Nullable(BIGINT)` дают тот же reference SQL, что
+`Int64`, `Decimal(18, 2)`, `Nullable(Int64)`; непрочитанное написание (`IntervalDay`,
+`Decimal(100, 2)`), которое префиксный разбор раньше считал точным, — находка
+`sql.ratio_inexact_term`. Модуль переехал в `semantic`: его читают и `semantic`, и
+`verification`, а `semantic` из `verification` ничего не импортирует.
 
 D2 (verifier 136, check 86, ADR 0012) закрывает ложные вердикты об отношениях и отказах из
 бэклога F1. Внешняя таблица PostgreSQL (relkind `f`) не входит ни в `pg_tables`, ни в

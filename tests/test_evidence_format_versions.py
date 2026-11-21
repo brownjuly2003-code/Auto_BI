@@ -31,8 +31,8 @@ MOST_KEPT_IN_CODE = 5
 #: The bound sits right below the code's window, so an entry the code lets go is pinned at once;
 #: an edit to an old entry is a decision to update the digest here, not a slip.
 FROZEN = {
-    "Verifier": (135, "3a9f97d6548e90281164016c0784a01a238b405e409383b34a43e0d1b16b229d"),
-    "Check": (81, "624ad44cf7f2b30d9d284cb10a6a5649cde0b79b14c43e2cf8830fea24a860c8"),
+    "Verifier": (136, "ed9a6afc047f5c5ea17cdd20421e4e232cf173704e42987b1277072782a303ef"),
+    "Check": (82, "c278493bbd172282c4c1f77401fd0850b63bc25162ad488bc9444f10b032525b"),
 }
 _CODE_ENTRY = re.compile(r"^#: (\d+) — (.*)$")
 

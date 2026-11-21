@@ -16,6 +16,21 @@ CHANGELOG names 1 → 2 and the transitions from verifier 7 → 8 and check 5 �
 Part of the idempotency key: a different verifier can derive a different verdict or
 evidence artifact from the same inputs, so its bundles must not be reused (§7.6).
 
+### Verifier 141
+
+a declared type is read by the name the engine prints for it (`column_types.canonical_type`) where
+the parity classes of a dbt formula and the exactness of a ClickHouse ratio term read it (ADR 0013,
+E6a). On a PostgreSQL kernel `dec(18,2)`, `serial`, `"int4"` and `pg_catalog.int8` take the class of
+`numeric` and of `integer`, and on ClickHouse `BIGINT`, `DECIMAL(18,2)`, `Decimal64(2)` and
+`Nullable(BIGINT)` that of `Int64` and of `Decimal(18, 2)`, and an event time declared `DATE` that
+of `Date`: a formula over such a column resolves where the parity run proved its row, where verifier
+140 left it `external_ref` with `gap.external_parity_unproven` (review). An integer, float or date
+type written with a modifier a PostgreSQL kernel refuses (`int(11)`, `float8(10)`, `float(54)`,
+`date(3)`), and a `numeric` modifier of other than ASCII digits, has no class, where verifier 140
+classed it by the name before the parenthesis: a formula over such a column is now that gap.
+Snapshots, the diff and every check over such a metric can change. sql.compile reads a ClickHouse
+ratio term by the printed name too, and CHECK_VERSION moves to 87 with it.
+
 ### Verifier 140
 
 the write grants on a mart's descendants, and what a Greengage fork's materialized view and plan are
@@ -1069,6 +1084,16 @@ Bumped when a check's meaning changes, so an old evidence bundle is not read as 
 had been graded by today's rule. Adding a *new* check is not such a change: no existing
 `CheckResult` is re-graded by it, and the verifier version is what stops a bundle written
 before it from being reused as a complete verification.
+
+### Check 87
+
+sql.compile reads a ratio term on ClickHouse as exact, and as nullable, by the name `system.columns`
+prints for its type (ADR 0013, E6a): `BIGINT`, `DECIMAL(18,2)` and `Nullable(BIGINT)` compile to the
+reference SQL of `Int64`, `Decimal(18, 2)` and `Nullable(Int64)`, where rule 86 read the type as
+written and named such a term `sql.ratio_inexact_term` (advisory). A spelling the rules do not read
+— `IntervalDay`, `Decimal(100, 2)`, `Decimal(18, 2,)`, `Int64 UNSIGNED` — is that finding, where
+rule 86 read a `Decimal`, `Int` or `UInt` prefix as exact, and the finding names a type the rules
+read by its printed name (`Float64` for `DOUBLE`).
 
 ### Check 86
 

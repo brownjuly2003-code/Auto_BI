@@ -1,6 +1,6 @@
 # Auto_BI DecisionOps — текущее состояние
 
-**Обновлено:** 2026-11-21 · **Версии evidence:** `VERIFIER_VERSION=140`, `CHECK_VERSION=86`
+**Обновлено:** 2026-11-21 · **Версии evidence:** `VERIFIER_VERSION=141`, `CHECK_VERSION=87`
 (что меняла каждая — [spec](specs/evidence-format-versions.md))
 
 Поведение описывают [specs](README.md#поведенческие-контракты-decisionops), дизайн —

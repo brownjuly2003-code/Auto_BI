@@ -81,6 +81,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from auto_bi.semantic.column_types import CLICKHOUSE_DIALECT, POSTGRES_DIALECT, canonical_type
 from auto_bi.semantic.metric_contract import (
     FormulaKind,
     MetricContract,
@@ -132,36 +133,32 @@ OUTSIDE_GRAIN = "outside_grain"
 #: Declared engine -> the engine a parity row names.
 _ENGINES = {"postgres": "postgres", "postgresql": "postgres", "clickhouse": "clickhouse"}
 
-#: PostgreSQL types -> the class a parity row names: what an aggregate over the column is
-#: computed in, and what the day of a time column is.
+#: PostgreSQL types, by the name `format_type` prints for them, -> the class a parity row
+#: names: what an aggregate over the column is computed in, and what the day of a time column
+#: is. A declared type is read to that name first (`column_types.canonical_type`), so `int4`,
+#: `dec(18,2)`, `serial`, `"int4"` and `pg_catalog.int8` are members; a spelling the rules do
+#: not read, an array and a modifier the engine refuses (`integer(11)`, `float(54)`) are not.
 _PG_CLASSES = {
     "numeric": "decimal",
-    "decimal": "decimal",
     "smallint": "integer",
     "integer": "integer",
     "bigint": "integer",
-    "int": "integer",
-    "int2": "integer",
-    "int4": "integer",
-    "int8": "integer",
     "double precision": "float",
     "real": "float",
-    "float": "float",
-    "float4": "float",
-    "float8": "float",
     "date": "date",
 }
-#: A PostgreSQL type as `_PG_CLASSES` reads it: a name and an optional modifier, nothing after
-#: them — an array or another suffix is a type the classes do not hold.
-_PG_TYPE = re.compile(r"([a-z][a-z0-9 ]*?)\s*(?:\(\s*\d+\s*(?:,\s*\d+\s*)?\))?")
+#: `numeric` with the precision and scale `format_type` prints after it: still `numeric`.
+_PG_NUMERIC = re.compile(r"numeric\([0-9]+,[0-9]+\)")
 
-#: ClickHouse types, spelled as the engine writes them in `system.columns`, -> the class a
+#: ClickHouse types, by the name the engine prints for them in `system.columns`, -> the class a
 #: parity row names. A member computes the matrix's aggregates in the types the run's column
 #: of its class computes them in — `sum` over `Int8` … `Int64` in `Int64`, over
-#: `Decimal(P, 2)` in `Decimal(38, 2)`, `avg` in `Float64` — and the run records them. Any
-#: other type or spelling is unclassified: `sum` over `UInt8` … `UInt64` is a `UInt64`, and
-#: the reference SQL reads a type by its spelling. `Nullable(T)` is `T`'s class for an
-#: aggregated column, not for the event time.
+#: `Decimal(P, 2)` in `Decimal(38, 2)`, `avg` in `Float64` — and the run records them. A
+#: declared type is read to that name first (`column_types.canonical_type`), as the reference
+#: SQL reads it, so `BIGINT`, `DECIMAL(18,2)`, `Decimal64(2)` and `Nullable(BIGINT)` are
+#: members; any other type, and a spelling the rules do not read, is unclassified: `sum` over
+#: `UInt8` … `UInt64` is a `UInt64`. `Nullable(T)` is `T`'s class for an aggregated column,
+#: not for the event time.
 CLICKHOUSE_CLASSES: Mapping[str, str] = {
     **{name: "integer" for name in ("Int8", "Int16", "Int32", "Int64")},
     **{f"Decimal({precision}, 2)": "decimal" for precision in range(2, 39)},
@@ -462,15 +459,16 @@ def _type_class(declared: DeclaredTable, column: str, *, nullable: bool = True) 
         return _clickhouse_class(kind, nullable=nullable)
     if engine != "postgres":
         return UNCLASSIFIED
-    found = _PG_TYPE.fullmatch(kind.strip().lower())
-    if found is None:
-        return UNCLASSIFIED
-    return _PG_CLASSES.get(" ".join(found.group(1).split()), UNCLASSIFIED)
+    printed = canonical_type(kind, POSTGRES_DIALECT)
+    if _PG_NUMERIC.fullmatch(printed):
+        printed = "numeric"
+    return _PG_CLASSES.get(printed, UNCLASSIFIED)
 
 
 def _clickhouse_class(kind: str, *, nullable: bool) -> str:
-    """`CLICKHOUSE_CLASSES` of the type as written: `Nullable(T)` is `T`'s class where the
-    column may hold NULL, and nothing else is unwrapped or respelled."""
+    """`CLICKHOUSE_CLASSES` of the name the engine prints for the type: `Nullable(T)` is `T`'s
+    class where the column may hold NULL, and nothing else is unwrapped."""
+    kind = canonical_type(kind, CLICKHOUSE_DIALECT)
     wrapper = "Nullable("
     if nullable and kind.startswith(wrapper) and kind.endswith(")"):
         kind = kind[len(wrapper) : -1]

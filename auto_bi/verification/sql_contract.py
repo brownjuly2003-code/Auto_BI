@@ -74,13 +74,13 @@ from auto_bi.engine import CLICKHOUSE, GREENPLUM, is_known_engine, sqlglot_diale
 from auto_bi.evidence.canonical import digest_bytes
 from auto_bi.refs import ContractRef
 from auto_bi.scalars import NonBlankText, Sha256Digest
+from auto_bi.semantic.column_types import CLICKHOUSE_INTEGERS, canonical_type, clickhouse_type
 from auto_bi.semantic.gateway import MetricNode, SemanticSnapshot, TableNode
 from auto_bi.semantic.metric_contract import FormulaKind, MetricTerm
 from auto_bi.semantic.model import Aggregation
 from auto_bi.severity import Severity
 from auto_bi.sql_render import SQLRenderRefusal, render_sql
 from auto_bi.strict import StrictModel
-from auto_bi.verification.column_types import canonical_type
 
 #: Formula kinds whose definition lives outside this contract kernel.
 _OPAQUE = frozenset({FormulaKind.EXTERNAL_REF, FormulaKind.REVIEWED_SQL})
@@ -104,7 +104,11 @@ _TYPE_PRESERVING = frozenset({Aggregation.SUM, Aggregation.MIN, Aggregation.MAX}
 #: Type wrappers that say nothing about whether a column is exact — kept local to keep the
 #: gate free of the introspection package (and its DWH driver) at import time.
 _TYPE_WRAPPERS = ("Nullable", "LowCardinality")
-_INTEGER_PREFIXES = ("Int", "UInt")
+#: ClickHouse's exact types by the name `system.columns` prints for them: a declared type is
+#: read to that name first (`column_types`), so `BIGINT`, `DECIMAL(18,2)`, `Decimal64(2)` and
+#: `Nullable(BIGINT)` are among them, and a spelling the rules do not read is none of them —
+#: matching by prefix would read `IntervalDay` as an integer and `Decimal(100, 2)` as a decimal.
+_CH_DECIMAL = re.compile(r"Decimal\([0-9]+, [0-9]+\)")
 
 #: A PostgreSQL kernel's exact types by the name `format_type` prints for them: a declared
 #: type is read to that name first (`column_types`), so `int4`, `dec(18,2)`, `serial` and
@@ -424,7 +428,7 @@ def _ratio_term(
         return _RatioTerm(
             expr=aggregate,
             integral=exact is _Exactness.INTEGRAL,
-            nullable="Nullable(" in field.type,
+            nullable="Nullable(" in _read_type(dialect, field.type),
         )
 
     reason = (
@@ -455,7 +459,7 @@ def _as_decimal(inner: exp.Expression, *, nullable: bool) -> exp.Expression:
 def _exactness(dialect: str, column_type: str) -> _Exactness | None:
     """Whether the model's declared type aggregates to an exact number, and to which kind.
 
-    The two engine families name their types differently enough that one table of prefixes
+    The two engine families name their types differently enough that one table of names
     would answer wrongly for the other, so each is read in its own vocabulary.
     """
     base = _base_type(dialect, column_type)
@@ -463,22 +467,32 @@ def _exactness(dialect: str, column_type: str) -> _Exactness | None:
         if base in _PG_DECIMAL:
             return _Exactness.DECIMAL
         return _Exactness.INTEGRAL if base in _PG_INTEGRAL else None
-    if base.startswith("Decimal"):
+    if clickhouse_type(column_type) is None:
+        return None  # a type the gate cannot place is no exact one
+    if _CH_DECIMAL.fullmatch(base):
         return _Exactness.DECIMAL
-    return _Exactness.INTEGRAL if base.startswith(_INTEGER_PREFIXES) else None
+    return _Exactness.INTEGRAL if base in CLICKHOUSE_INTEGERS else None
+
+
+def _read_type(dialect: str, column_type: str) -> str:
+    """The name the engine prints for the declared type (`column_types`); a ClickHouse spelling
+    the rules do not read, as written."""
+    if dialect == _POSTGRES_DIALECT:
+        return canonical_type(column_type, dialect)
+    return clickhouse_type(column_type) or column_type
 
 
 def _base_type(dialect: str, column_type: str) -> str:
-    """The declared type without what says nothing about exactness: `Nullable(LowCardinality(
-    String))` -> `String`, `NUMERIC(18,2)` -> `numeric`, `int4` -> `integer`. On a PostgreSQL
+    """The declared type, read to the name the engine prints, without what says nothing about
+    exactness: `Nullable(LowCardinality(String))` -> `String`, `NUMERIC(18,2)` -> `numeric`,
+    `int4` -> `integer`, `Nullable(BIGINT)` -> `Int64`, `DOUBLE` -> `Float64`. On a PostgreSQL
     kernel only a precision and scale go: `numeric(18,2)[]` is an array, kept whole. A
-    ClickHouse type is read as written: the parity rows of `semantic.metricflow_formula` class
-    it so."""
+    ClickHouse spelling the rules do not read is unwrapped as written."""
+    printed = _read_type(dialect, column_type)
     if dialect == _POSTGRES_DIALECT:
-        printed = canonical_type(column_type, dialect)
         name, paren, modifier = printed.partition("(")
         return name if not paren or _PG_MODIFIER.fullmatch(paren + modifier) else printed
-    inner = column_type
+    inner = printed
     for wrapper in _TYPE_WRAPPERS:
         prefix, suffix = f"{wrapper}(", ")"
         if inner.startswith(prefix) and inner.endswith(suffix):

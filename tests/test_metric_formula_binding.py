@@ -386,7 +386,18 @@ def test_the_node_is_the_resolution(tmp_path: Path, kind: str, database: str | N
 
 
 def test_the_parity_context_is_the_engine_the_graph_holds(tmp_path: Path) -> None:
-    clickhouse = _snapshot(tmp_path / "ch", _contract(), _data(), model=_model("clickhouse"))
+    """The same declared types are read by the engine the graph holds. `serial` is PostgreSQL's
+    `integer` and no ClickHouse type: the ratio resolves on the one and stays a gap on the other.
+    `numeric(18,2)` and `date` would not tell them apart: since E6a ClickHouse reads them, as it
+    reads its own aliases, as `Decimal(18, 2)` and `Date`."""
+    postgres = _snapshot(
+        tmp_path / "pg", _contract(), _data(), model=_model("postgres", revenue=("serial",))
+    )
+    assert postgres.graph.metrics[0].formula.kind.value == "typed_ratio"
+    assert postgres.gaps == []
+    clickhouse = _snapshot(
+        tmp_path / "ch", _contract(), _data(), model=_model("clickhouse", revenue=("serial",))
+    )
     node = clickhouse.graph.metrics[0]
     assert node.formula.kind.value == "external_ref"
     assert [gap.code for gap in clickhouse.gaps] == [

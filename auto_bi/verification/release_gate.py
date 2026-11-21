@@ -118,21 +118,6 @@ API_VERSION = "auto-bi.io/v2alpha1"
 #: What each verifier version changed: docs/specs/evidence-format-versions.md, newest first.
 #: A bump adds its entry there and here; here only the newest few stay (at most five,
 #: tests/test_evidence_format_versions.py). The newest:
-#: 136 — the relations a PostgreSQL mart may be, and a column catalog the engine refused (ADR 0012,
-#: D2). A foreign table (relkind `f`), which none of `pg_tables`, `pg_views` and `pg_matviews`
-#: lists, is found through `pg_class`, where verifier 135 graded it `access.table_absent` (block).
-#: The INSERT, UPDATE, DELETE and TRUNCATE grants of a materialized view are not counted, because it
-#: takes none of them whatever is granted on it (`42809`): a role whose only write grants are on
-#: materialized views is read-only, and the clean evidence names the views, where verifier 135
-#: graded it `access.role_writable` (block). What changes such a view is REFRESH: its ownership is
-#: weighed as for any mart, and so, from PostgreSQL 17, is `MAINTAIN` on it, which `GRANT ALL` and
-#: `pg_maintain` carry. A materialized view that holds no data (created or last refreshed `WITH NO
-#: DATA`) answers `count(*)` with `55000`; `pg_matviews.ispopulated` is asked then, and such a view
-#: is read as present and unreadable with `populated` false, `access.table_unpopulated` (block),
-#: where verifier 135 ended the run; any other `55000` still does. Every table reading records
-#: `populated`, `null` but for such a view. A readable mart whose column catalog the engine refused
-#: is `physical.not_observed` (review), where verifier 135 let `dwh.physical` pass with incomplete
-#: coverage. CHECK_VERSION moves to 86 with it.
 #: 137 — the formula of a V2 dbt metric resolves (ADR 0012, D4). The parity run proved the V2 rows
 #: in both contexts, `postgres.date` and `clickhouse.date`: each aggregation and class, a metric
 #: without `expr` and a ratio of two V2 terms. Such a formula resolves, and its node carries the
@@ -186,7 +171,20 @@ API_VERSION = "auto-bi.io/v2alpha1"
 #: `pg_catalog.`; the descendants are walked with UNION and counted once each. Vanilla PostgreSQL is
 #: read as before. Check grading is unchanged and CHECK_VERSION stays 86; the questions asked, the
 #: readings and their evidence change, so prior bundles must not be reused.
-VERIFIER_VERSION = "140"
+#: 141 — a declared type is read by the name the engine prints for it
+#: (`column_types.canonical_type`) where the parity classes of a dbt formula and the exactness of a
+#: ClickHouse ratio term read it (ADR 0013, E6a). On a PostgreSQL kernel `dec(18,2)`, `serial`,
+#: `"int4"` and `pg_catalog.int8` take the class of `numeric` and of `integer`, and on ClickHouse
+#: `BIGINT`, `DECIMAL(18,2)`, `Decimal64(2)` and `Nullable(BIGINT)` that of `Int64` and of
+#: `Decimal(18, 2)`, and an event time declared `DATE` that of `Date`: a formula over such a column
+#: resolves where the parity run proved its row, where verifier 140 left it `external_ref` with
+#: `gap.external_parity_unproven` (review). An integer, float or date type written with a modifier a
+#: PostgreSQL kernel refuses (`int(11)`, `float8(10)`, `float(54)`, `date(3)`), and a `numeric`
+#: modifier of other than ASCII digits, has no class, where verifier 140 classed it by the name
+#: before the parenthesis: a formula over such a column is now that gap. Snapshots, the diff and
+#: every check over such a metric can change. sql.compile reads a ClickHouse ratio term by the
+#: printed name too, and CHECK_VERSION moves to 87 with it.
+VERIFIER_VERSION = "141"
 
 #: Bumped when a check's meaning changes, so an old evidence bundle is not read as if it
 #: had been graded by today's rule. Adding a *new* check is not such a change: no existing
@@ -195,13 +193,6 @@ VERIFIER_VERSION = "140"
 #: What each check version changed: docs/specs/evidence-format-versions.md, newest first.
 #: A bump adds its entry there and here; here only the newest few stay (at most five,
 #: tests/test_evidence_format_versions.py). The newest:
-#: 82 — semantic.gaps grades the gaps of a formula a dbt semantic manifest defines (block where
-#: the artifact is missing or refused, the metric is missing from it, the pin, the relation or
-#: the time contradicts it; review where the match is unproven or the construct unsupported),
-#: where rule 81 graded every such formula `gap.opaque_metric_formula` alone; semantic.diff
-#: names a changed binding `metric.binding_changed` (review), which reaches the metric's
-#: products and verified assets; contracts.validate compares a bound metric's declaration and
-#: pin with the validated contract, not the formula resolved from the artifact.
 #: 83 — evidence.bundle also checks the closures of dbt formulas a bundle keeps against the
 #: bindings of its snapshots (ADR 0008, item 11): a closure missing, mismatched, unbound or
 #: left unverified blocks, where rule 82 checked the presence, hash and size of artifacts.
@@ -228,7 +219,15 @@ VERIFIER_VERSION = "140"
 #: `access.table_unpopulated` (block), where rule 85 had no such reading; dwh.physical grades a
 #: readable mart whose column catalog the engine did not answer `physical.not_observed` (review),
 #: where rule 85 passed it with incomplete coverage (ADR 0012, D2).
-CHECK_VERSION = "86"
+#: 87 — sql.compile reads a ratio term on ClickHouse as exact, and as nullable, by the name
+#: `system.columns` prints for its type (ADR 0013, E6a): `BIGINT`, `DECIMAL(18,2)` and
+#: `Nullable(BIGINT)` compile to the reference SQL of `Int64`, `Decimal(18, 2)` and
+#: `Nullable(Int64)`, where rule 86 read the type as written and named such a term
+#: `sql.ratio_inexact_term` (advisory). A spelling the rules do not read — `IntervalDay`,
+#: `Decimal(100, 2)`, `Decimal(18, 2,)`, `Int64 UNSIGNED` — is that finding, where rule 86 read a
+#: `Decimal`, `Int` or `UInt` prefix as exact, and the finding names a type the rules read by its
+#: printed name (`Float64` for `DOUBLE`).
+CHECK_VERSION = "87"
 
 #: Gaps over which a diff would be fiction. A metric contract that failed to parse is simply
 #: absent from the candidate graph, so the graph does not represent its source *at all*, and

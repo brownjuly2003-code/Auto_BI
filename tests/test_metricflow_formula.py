@@ -67,6 +67,7 @@ from auto_bi.verification.sql_contract import (
     _CLICKHOUSE_DIALECT,
     _Exactness,
     _exactness,
+    _read_type,
     compile_metric_queries,
 )
 
@@ -1472,6 +1473,39 @@ def test_a_quotient_is_a_derived_metrics_alone() -> None:
         ("float4", "float"),
         ("float8", "float"),
         ("date", "date"),
+        # ADR 0013, E6a: another name of the type is its class — the name `format_type` prints
+        ("dec(18,2)", "decimal"),
+        ('"numeric"(18,2)', "decimal"),
+        ("pg_catalog.numeric(18, 2)", "decimal"),
+        ("serial", "integer"),
+        ("bigserial", "integer"),
+        ("smallserial", "integer"),
+        ('"int4"', "integer"),
+        ("pg_catalog.int8", "integer"),
+        ('"pg_catalog"."float8"', "float"),
+        ("PG_CATALOG . DATE", "date"),
+        # a modifier the engine refuses names no type: these lost the class the spelling gave
+        # them before E6a
+        ("int(11)", UNCLASSIFIED),
+        ("integer(10)", UNCLASSIFIED),
+        ("bigint(20)", UNCLASSIFIED),
+        ("int4(5)", UNCLASSIFIED),
+        ("int2(4)", UNCLASSIFIED),
+        ("smallint(5)", UNCLASSIFIED),
+        ("int8(19)", UNCLASSIFIED),
+        ("float4(24)", UNCLASSIFIED),
+        ("float(18,2)", UNCLASSIFIED),
+        ("double precision(53)", UNCLASSIFIED),
+        ("real(24)", UNCLASSIFIED),
+        ("float8(10)", UNCLASSIFIED),
+        ("float(0)", UNCLASSIFIED),
+        ("float(54)", UNCLASSIFIED),
+        ("date(3)", UNCLASSIFIED),
+        ("numeric(\u0661\u0668,2)", UNCLASSIFIED),
+        ("decimal(\u0661\u0668,2)", UNCLASSIFIED),
+        # a quoted keyword is no type name
+        ('"integer"', UNCLASSIFIED),
+        ('"double precision"', UNCLASSIFIED),
         ("text", UNCLASSIFIED),
         ("timestamp", UNCLASSIFIED),
         ("timestamp(3) with time zone", UNCLASSIFIED),
@@ -1497,10 +1531,28 @@ def test_parity_row_names_the_class_of_the_column_type(kind: str | None, expecte
     assert (run.formula is not None) is (expected in ("decimal", "integer", "float"))
 
 
-#: A ClickHouse type of an aggregated column, as it may be written, and its class: as the
-#: engine writes it in `system.columns`, and nothing else.
+#: A ClickHouse type of an aggregated column, as it may be written, and its class: that of the
+#: name the engine prints for it in `system.columns` (ADR 0013, E6a), and nothing else.
 CLICKHOUSE_SPELLINGS = [
-    *((kind, "integer") for kind in ("Int8", "Int16", "Int32", "Int64", "Nullable(Int64)")),
+    *(
+        (kind, "integer")
+        for kind in (
+            "Int8",
+            "Int16",
+            "Int32",
+            "Int64",
+            "Nullable(Int64)",
+            "BIGINT",
+            "BIGINT SIGNED",
+            "INT",
+            "TINYINT",
+            "Nullable(BIGINT)",
+            "Nullable( Int64 )",
+            "Nullable (Int64)",
+            " Int64",
+            "int64",
+        )
+    ),
     *(
         (kind, "decimal")
         for kind in (
@@ -1508,28 +1560,39 @@ CLICKHOUSE_SPELLINGS = [
             "Decimal(18, 2)",
             "Decimal(38, 2)",
             "Nullable(Decimal(18, 2))",
+            "DECIMAL(18,2)",
+            "Decimal(18,2)",
+            "Decimal64(2)",
+            "Decimal32(2)",
+            "Decimal128(2)",
+            "NUMERIC(18, 2)",
+            "Nullable(DECIMAL(18,2))",
         )
     ),
     ("Float64", "float"),
     ("Nullable(Float64)", "float"),
+    ("DOUBLE", "float"),
+    ("Nullable(DOUBLE)", "float"),
     ("Date", "date"),
     ("Nullable(Date)", "date"),
+    ("DATE", "date"),
     *(
         (kind, UNCLASSIFIED)
         for kind in (
             "Decimal(39, 2)",
-            "Decimal(18,2)",
             "Decimal(18, 3)",
             "Decimal(1, 2)",
-            "Decimal64(2)",
-            "Nullable( Int64 )",
-            "Nullable (Int64)",
+            "Decimal256(2)",
+            "DECIMAL",
             "Nullable(Int64",
             "Nullable(Int64 ",
             "Nullable(Int64))",
-            " Int64",
-            "int64",
-            "BIGINT",
+            "Int 64",
+            "IntervalDay",
+            "Int64 UNSIGNED",
+            "BIGINT UNSIGNED",
+            "INT UNSIGNED",
+            "FLOAT",
             "UInt8",
             "UInt64",
             "Nullable(UInt64)",
@@ -1563,9 +1626,7 @@ def _clickhouse_table(**types: str | None) -> DeclaredTable:
 
 
 @pytest.mark.parametrize(("kind", "expected"), CLICKHOUSE_SPELLINGS)
-def test_clickhouse_class_is_the_type_as_the_engine_writes_it(
-    kind: str | None, expected: str
-) -> None:
+def test_clickhouse_class_is_the_name_the_engine_prints(kind: str | None, expected: str) -> None:
     declared = _clickhouse_table(revenue=kind)
     resolution = _resolve(_data("legacy"), "revenue", declared=declared)
     assert resolution.parity_rows == {f"clickhouse.date:legacy.sum.{expected}"}
@@ -1574,19 +1635,19 @@ def test_clickhouse_class_is_the_type_as_the_engine_writes_it(
 
 
 def test_clickhouse_class_is_how_the_reference_sql_reads_the_column() -> None:
-    # the reference SQL of a ratio reads a term as exact by its type, and as nullable where
-    # the type holds `Nullable(` anywhere: for a member of a class and a member in `Nullable`,
-    # it reads what the class says, and the class says it of no other spelling
+    # the reference SQL of a ratio reads a term as exact, and as nullable, by the name the
+    # engine prints for its type, as the class does: every spelling of a class reads as exact
+    # as the class says, and as nullable as the name it is read to
     exact = {"decimal": _Exactness.DECIMAL, "integer": _Exactness.INTEGRAL, "float": None}
     members = {kind: found for kind, found in CLICKHOUSE_CLASSES.items() if found != "date"}
     assert set(members.values()) == set(exact)
     spelled = {**members, **{f"Nullable({kind})": found for kind, found in members.items()}}
+    spelled |= {kind: found for kind, found in CLICKHOUSE_SPELLINGS if found in exact}
     for kind, found in spelled.items():
         assert _exactness(_CLICKHOUSE_DIALECT, kind) is exact[found], kind
-        assert ("Nullable(" in kind) is kind.startswith("Nullable("), kind
-    for kind, found in CLICKHOUSE_SPELLINGS:
-        if found in exact:
-            assert kind in spelled, kind
+        printed = _read_type(_CLICKHOUSE_DIALECT, kind)
+        assert ("Nullable(" in printed) is printed.startswith("Nullable("), kind
+        assert printed.startswith("Nullable(") is ("nullable" in kind.lower()), kind
 
 
 @pytest.mark.parametrize(
@@ -1604,7 +1665,14 @@ def test_clickhouse_class_is_how_the_reference_sql_reads_the_column() -> None:
         ("clickhouse", "Nullable(Date)", ("date", "store_id"), f"clickhouse.{UNCLASSIFIED}"),
         ("clickhouse", "Date32", ("date", "store_id"), f"clickhouse.{UNCLASSIFIED}"),
         ("clickhouse", "DateTime", ("date", "store_id"), f"clickhouse.{UNCLASSIFIED}"),
-        ("clickhouse", "date", ("date", "store_id"), f"clickhouse.{UNCLASSIFIED}"),
+        # the name `system.columns` prints is the class (ADR 0013, E6a)
+        ("clickhouse", "date", ("date", "store_id"), "clickhouse.date"),
+        ("clickhouse", "DATE", ("date", "store_id"), "clickhouse.date"),
+        ("clickhouse", "Nullable(DATE)", ("date", "store_id"), f"clickhouse.{UNCLASSIFIED}"),
+        ("clickhouse", "Date(3)", ("date", "store_id"), f"clickhouse.{UNCLASSIFIED}"),
+        ("postgres", "DATE", ("date", "store_id"), "postgres.date"),
+        ("postgres", "pg_catalog.date", ("date", "store_id"), "postgres.date"),
+        ("postgres", "date(3)", ("date", "store_id"), f"postgres.{UNCLASSIFIED}"),
         ("clickhouse", None, ("date", "store_id"), f"clickhouse.{UNDECLARED}"),
         ("clickhouse", "Date", ("store_id",), f"clickhouse.{OUTSIDE_GRAIN}"),
         ("greenplum", "date", ("date", "store_id"), f"greenplum.{UNCLASSIFIED}"),

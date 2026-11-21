@@ -537,7 +537,7 @@ split), and so is a `float(p)` of thousands of digits, past what `int()` convert
 ## One type, any of the names the engine takes (D1)
 
 Since verifier 135 and check 85 (ADR 0012, D1) the rule reads each declared spelling to the name
-the engine prints for its type (`auto_bi/verification/column_types.py`), on ClickHouse too:
+the engine prints for its type (`auto_bi/semantic/column_types.py`), on ClickHouse too:
 
 - on ClickHouse a declared type and `system.columns`' SHALL compare equal when both name one
   type. The names read are the aliases of `system.data_type_families` of 24.8 (`BIGINT` and
@@ -572,9 +572,13 @@ the engine prints for its type (`auto_bi/verification/column_types.py`), on Clic
   `Enum8('a' = 1)` and `Enum8('A' = 1)`, `Tuple(a Int64)` and `Tuple(A Int64)`, `"MyType"` and
   `"MYTYPE"`, `Int 64` and `Int64` are two spellings, and a pair of them is drift;
 - `sql.compile` SHALL read a ratio term on a PostgreSQL kernel as exact by the same name, so
-  `dec(18,2)`, `serial` and `pg_catalog.int8` are exact and an array of an exact type is not; a
-  ClickHouse term is read as written, as the parity classes of `semantic.metricflow_formula`
-  read it.
+  `dec(18,2)`, `serial` and `pg_catalog.int8` are exact and an array of an exact type is not;
+  since verifier 141 and check 87 (ADR 0013, E6a) a ClickHouse term too, as exact and as
+  nullable: `BIGINT`, `DECIMAL(18,2)` and `Nullable(BIGINT)` compile to the reference SQL of
+  `Int64`, `Decimal(18, 2)` and `Nullable(Int64)`, and a spelling the rules do not read
+  (`IntervalDay`, `Decimal(100, 2)`) is `sql.ratio_inexact_term`, as is a term the gate
+  cannot place; the parity classes of `semantic.metricflow_formula` read a type by the same
+  name.
 
 `tests/test_decision_live_clickhouse.py` creates a column in each ClickHouse spelling of the
 tests' lists of one type — those the rule reads and those it leaves to review — on 24.8 and reads

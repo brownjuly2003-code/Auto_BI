@@ -210,10 +210,39 @@ def _cli(args: list[str], env: dict[str, str], cwd: Path) -> subprocess.Complete
     )
 
 
+def _declare(root: Path, declared: dict[str, str]) -> None:
+    """Both snapshots declare the columns `declared` names with its types; the asset is pinned
+    again to the base snapshot that now holds them."""
+    import yaml
+
+    from auto_bi.semantic.gateway import NativeModelSource
+    from auto_bi.semantic.model import SemanticModel
+
+    for ref in ("base", "candidate"):
+        path = root / ref / "model.yaml"
+        model = SemanticModel.load(path)
+        for table in model.tables:
+            for column in table.columns:
+                column.type = declared.get(column.name, column.type)
+        model.dump(path)
+    base = NativeModelSource(root / "base" / "model.yaml", root / "base" / "metrics")
+    [asset_path] = (root / "assets").glob("*.yaml")
+    asset = yaml.safe_load(asset_path.read_text("utf-8"))
+    asset["semantic_digest"] = base.snapshot().canonical_digest
+    asset_path.write_text(
+        yaml.safe_dump(asset, allow_unicode=True, sort_keys=False), encoding="utf-8", newline="\n"
+    )
+
+
 def _product(
-    stand: Stand, tmp_path: Path, budgets: tuple[str, ...] = WITHIN, captured_at: str = FRESH_AT
+    stand: Stand,
+    tmp_path: Path,
+    budgets: tuple[str, ...] = WITHIN,
+    captured_at: str = FRESH_AT,
+    declared: dict[str, str] | None = None,
 ) -> Path:
-    """The fixture's product, with its asset's result captured from the stand as it is now."""
+    """The fixture's product, with its asset's result captured from the stand as it is now;
+    `declared` retypes columns of its model (`_declare`)."""
     root = tmp_path / "product"
     laid = subprocess.run(
         [sys.executable, str(FIXTURE), str(root), "clickhouse", f"asset={REVIEWED}", *budgets],
@@ -223,6 +252,8 @@ def _product(
         check=False,
     )
     assert laid.returncode == 0, laid.stderr
+    if declared:
+        _declare(root, declared)
     captured = _cli(
         [
             "capture",
@@ -481,6 +512,45 @@ def test_a_drift_the_query_still_fits_is_priced(stand: Stand, tmp_path: Path) ->
     assert run.verdict == "needs_review"
 
 
+def _reference_sql(root: Path) -> str:
+    """The candidate's reference query of the ratio, as `sql.compile` sealed it."""
+    [run_dir] = (root.parent / "evidence").glob("run-*")
+    payload = json.loads((run_dir / "checks" / "check-sql.compile.json").read_text("utf-8"))
+    assert payload["base"]["findings"] == payload["candidate"]["findings"] == []
+    [query] = payload["candidate"]["queries"]
+    return str(query["sql"])
+
+
+def test_a_ratio_declared_by_another_name_compiles_to_the_same_number(
+    stand: Stand, tmp_path: Path
+) -> None:
+    """ADR 0013, E6a: the ratio's terms declared `BIGINT` and `DECIMAL(18,2)` over the `Int64`
+    and `Decimal(18, 2)` columns the engine holds compile to the reference SQL of the printed
+    names — verifier 140 named such a term `sql.ratio_inexact_term` — and that SQL answers the
+    same number on the stand."""
+    stand.run("ALTER TABLE dm.sales_daily MODIFY COLUMN gross_margin Int64")
+    answers = {}
+    for name, declared in {
+        "printed": {"gross_margin": "Int64", "revenue": "Decimal(18, 2)"},
+        "other": {"gross_margin": "BIGINT", "revenue": "DECIMAL(18,2)"},
+    }.items():
+        (tmp_path / name).mkdir()
+        root = _product(stand, tmp_path / name, declared=declared)
+
+        run = _verify(stand, root)
+
+        assert run.changed() == {}, name
+        assert run.codes() == {}, name
+        sql = _reference_sql(root)
+        answers[name] = (sql, sorted(stand.admin.query(sql).result_rows))
+
+    assert answers["other"] == answers["printed"]
+    sql, rows = answers["printed"]
+    assert len(rows) == ROWS
+    # `toInt64` dropped the kopecks of 45205.40: the ratio is 45205 / 100000 every day.
+    assert {float(row[-1]) for row in rows} == {0.45205}
+
+
 def test_a_mart_without_its_event_time_column_is_reported(stand: Stand, tmp_path: Path) -> None:
     """`max(date)` of a dropped column used to end the run; its rows are counted, undated."""
     root = _product(stand, tmp_path)
@@ -613,7 +683,7 @@ def test_the_aliases_the_gate_reads_are_the_engine_s(stand: Stand) -> None:
     """ADR 0012, D1: `column_types` reads ClickHouse's other names by `system.data_type_families`
     of the pinned version — every alias there, in any case, but `TIME` and `ENUM`, which the
     rules leave as written."""
-    from auto_bi.verification.column_types import _CH_ALIASES
+    from auto_bi.semantic.column_types import _CH_ALIASES
 
     rows = stand.admin.query(
         "SELECT name, alias_to, case_insensitive FROM system.data_type_families "

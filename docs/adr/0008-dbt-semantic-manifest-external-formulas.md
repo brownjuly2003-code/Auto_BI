@@ -149,19 +149,26 @@ Conversion- и private-метрик и natural entities в корпусе нет
    (`ratio.legacy.sum.decimal/legacy.count.integer`), колонка по имени measure
    (`legacy.measure_without_expr`) или V2-метрики (`v2.metric_without_expr`), `expr`
    метрики (`legacy.metric_expr`). Класс говорит, в чём движок считает агрегат над колонкой
-   и что такое день колонки времени. Классы PostgreSQL —
-   `decimal`, `integer`, `float`, `date` (имена типов и их псевдонимы — `_PG_CLASSES`).
-   Классы ClickHouse — по типу, как его пишет движок в `system.columns`
+   и что такое день колонки времени. Объявленный тип класс читает по имени, которое печатает
+   движок (`column_types.canonical_type`, ADR 0013, E6a): `dec(18,2)`, `serial`, `"int4"`,
+   `pg_catalog.int8` на PostgreSQL и `BIGINT`, `DECIMAL(18,2)`, `Decimal64(2)`,
+   `Nullable(BIGINT)` на ClickHouse — классы `numeric`, `integer`, `Int64`, `Decimal(18, 2)`;
+   написание, которого правила не читают, класса не имеет. Классы PostgreSQL —
+   `decimal`, `integer`, `float`, `date` (по имени `format_type`: `numeric` с модификатором
+   или без, `smallint`, `integer`, `bigint`, `double precision`, `real`, `date` —
+   `_PG_CLASSES`); модификатор, которого ядро не принимает (`int(11)`, `float8(10)`,
+   `float(54)`, `date(3)`), класса не даёт.
+   Классы ClickHouse — по типу, как его печатает движок в `system.columns`
    (`CLICKHOUSE_CLASSES`): `decimal` — `Decimal(P, 2)` при P ≤ 38, `integer` — `Int8`,
    `Int16`, `Int32`, `Int64`, `float` — `Float64`, `date` — `Date`; `Nullable(T)` колонки
    агрегата — класс `T`. Член класса считает агрегаты матрицы в тех же типах, что проверенный
    тип класса (`Decimal(18, 2)`, `Int64`): `sum` — в `Decimal(38, 2)` и `Int64`, `avg` — во
    `Float64`, `min` и `max` — в типе колонки, и reference SQL ratio читает член как его класс.
    Прочее — `unclassified`: `UInt8` … `UInt64` (`sum` над ними — `UInt64`, а отрицательных
-   значений данных они не держат), `Decimal` другого масштаба или с P > 38, синонимы
-   `Decimal32(S)` … `Decimal256(S)`, `Int128` и шире, `LowCardinality(…)`, `Float32`, `Date32`,
-   `Nullable(Date)` событийного времени, псевдонимы SQL вроде `BIGINT` и написание не так, как
-   пишет движок (`Nullable( Int64 )`, `Decimal(18,2)`): reference SQL читает тип по написанию.
+   значений данных они не держат), `Decimal` другого масштаба или с P > 38 (и `Decimal256(S)`,
+   это `Decimal(76, S)`), `Int128` и шире, `LowCardinality(…)`, `Float32`, `Date32`,
+   `Nullable(Date)` событийного времени и написание, которого правила `canonical_type` не
+   читают (`Int 64`, `IntervalDay`): reference SQL ratio читает тип по тому же имени.
    Типы `sum`, `avg`, `min` и `max` над каждым членом классов `decimal`, `integer`, `float` и
    над `UInt8` … `UInt64` прогон записывает. У другого движка классов нет; нет типа —
    `undeclared`. Формула опирается на строки своих термов, формы и способа назвать колонку;

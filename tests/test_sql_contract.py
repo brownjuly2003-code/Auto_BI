@@ -38,7 +38,7 @@ from auto_bi.semantic.gateway import NativeModelSource, SemanticSnapshot
 from auto_bi.semantic.model import SemanticModel, Table
 from auto_bi.severity import Severity
 from auto_bi.verification import sql_contract
-from auto_bi.verification.sql_contract import compile_metric_queries
+from auto_bi.verification.sql_contract import CompiledQuerySet, compile_metric_queries
 from tests.test_decision_verify import metric_contract, semantic_model
 
 RATIO_REF = "metric://sales/gross_margin_pct@3"
@@ -435,19 +435,84 @@ def test_a_postgres_term_of_no_exact_scalar_type_is_named(tmp_path: Path, spelli
     assert [item.code for item in compiled.findings] == ["sql.ratio_inexact_term"]
 
 
-@pytest.mark.parametrize("spelling", ["BIGINT", "DECIMAL(18,2)", "Nullable(BIGINT)"])
-def test_a_clickhouse_term_is_read_as_written(tmp_path: Path, spelling: str) -> None:
-    """ADR 0012, D1 leaves ClickHouse's other names in a ratio term to D4: the ratio classes
-    match the metricflow reading, which takes a ClickHouse type as written, so a `BIGINT` term
-    is named, not compiled."""
-    contract = ratio_contract(
-        denominator={"table": "dm.sales_daily", "column": "weight", "agg": "sum"}
-    )
+def clickhouse_term(tmp_path: Path, spelling: str, agg: str = "sum") -> CompiledQuerySet:
+    """The ratio with its numerator a `weight` column declared as `spelling`: the numerator,
+    as the denominator's NULL is coalesced away before its cast."""
+    contract = ratio_contract(numerator={"table": "dm.sales_daily", "column": "weight", "agg": agg})
     model = model_with({"name": "weight", "type": spelling, "role": "measure", "agg": "sum"})
-    compiled = compile_metric_queries(snapshot_of(tmp_path, contract, model=model), [RATIO_REF])
+    return compile_metric_queries(
+        snapshot_of(tmp_path / spelling.encode().hex(), contract, model=model), [RATIO_REF]
+    )
+
+
+@pytest.mark.parametrize(
+    ("spelling", "printed"),
+    [
+        ("BIGINT", "Int64"),
+        ("DECIMAL(18,2)", "Decimal(18, 2)"),
+        ("Nullable(BIGINT)", "Nullable(Int64)"),
+        ("Decimal64(2)", "Decimal(18, 2)"),
+        ("Decimal(18,2)", "Decimal(18, 2)"),
+        ("Nullable( Int64 )", "Nullable(Int64)"),
+        ("Nullable (BIGINT)", "Nullable(Int64)"),
+        ("nullable(Int64)", "Nullable(Int64)"),
+        ("INT UNSIGNED", "UInt32"),
+        ("Nullable(DECIMAL(18,2))", "Nullable(Decimal(18, 2))"),
+        ("LowCardinality(BIGINT)", "LowCardinality(Int64)"),
+    ],
+)
+def test_a_clickhouse_term_is_read_by_the_name_the_engine_prints(
+    tmp_path: Path, spelling: str, printed: str
+) -> None:
+    """ADR 0013, E6a: a term is read as exact by the name `system.columns` prints for its
+    type, the name `dwh.physical` compares it by — so a `BIGINT` term compiles to the very
+    reference SQL an `Int64` one does, and `Nullable(BIGINT)` casts to a nullable decimal."""
+    compiled = clickhouse_term(tmp_path, spelling)
+
+    assert compiled.findings == []
+    assert [query.sql for query in compiled.queries] == [
+        query.sql for query in clickhouse_term(tmp_path, printed).queries
+    ]
+    assert compiled.queries
+    assert ("AS Nullable(Decimal(38, 0))" in compiled.queries[0].sql) is (
+        printed.startswith("Nullable(") and "Int" in printed
+    )
+
+
+@pytest.mark.parametrize(
+    ("spelling", "named"),
+    [
+        ("DOUBLE", "a Float64 column"),
+        ("Nullable(DOUBLE)", "a Float64 column"),
+        ("FLOAT", "a Float32 column"),
+        ("Float64", "a Float64 column"),
+        ("String", "a String column"),
+        ("Array(BIGINT)", "a Array(Int64) column"),
+        # spellings the rules do not read name no type the gate can place: no exact one either
+        ("IntervalDay", "a IntervalDay column"),
+        ("Decimal(18, 2,)", "a Decimal(18, 2,) column"),
+        ("Decimal(100, 2)", "a Decimal(100, 2) column"),
+        ("Int64 UNSIGNED", "a Int64 UNSIGNED column"),
+        ("Int 64", "a Int 64 column"),
+        ("Nullable(Int64", "a Nullable(Int64 column"),
+    ],
+)
+def test_a_clickhouse_term_of_no_exact_type_is_named(
+    tmp_path: Path, spelling: str, named: str
+) -> None:
+    compiled = clickhouse_term(tmp_path, spelling)
 
     assert compiled.queries == []
     assert [item.code for item in compiled.findings] == ["sql.ratio_inexact_term"]
+    assert named in compiled.findings[0].detail
+
+
+def test_an_averaged_clickhouse_term_of_another_name_is_named(tmp_path: Path) -> None:
+    compiled = clickhouse_term(tmp_path, "BIGINT", agg="avg")
+
+    assert compiled.queries == []
+    assert [item.code for item in compiled.findings] == ["sql.ratio_inexact_term"]
+    assert "AVG returns a float" in compiled.findings[0].detail
 
 
 def test_an_engine_the_seam_does_not_know_is_not_guessed(tmp_path: Path) -> None:
