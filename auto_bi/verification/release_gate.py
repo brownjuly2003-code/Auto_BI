@@ -118,25 +118,6 @@ API_VERSION = "auto-bi.io/v2alpha1"
 #: What each verifier version changed: docs/specs/evidence-format-versions.md, newest first.
 #: A bump adds its entry there and here; here only the newest few stay (at most five,
 #: tests/test_evidence_format_versions.py). The newest:
-#: 135 — a column's type is compared by the name the engine prints for it on ClickHouse too, and by
-#: more of a PostgreSQL kernel's names (ADR 0012, D1). On ClickHouse it is the name
-#: `system.columns` prints: `BIGINT` is `Int64`, `INT UNSIGNED` is `UInt32`, `DOUBLE` is `Float64`,
-#: `VARCHAR(n)` is `String`, `DECIMAL(p,s)` is `Decimal(p, s)`, `Decimal64(s)` is `Decimal(18, s)`,
-#: `BINARY(n)` is `FixedString(n)`, `TIMESTAMP(p)` is `DateTime64(p)`, and `Nullable`,
-#: `LowCardinality`, `Array` and `Map` are read through. On a PostgreSQL kernel the quoted and
-#: `pg_catalog`-qualified names, a declared serial type (`format_type` prints none, so a catalog's
-#: `serial4` is a type of its own), the `national` and `nchar` character types, `bit` with no
-#: length, the `ARRAY` keyword, zeros before a number and a time precision of six digits or more
-#: (what a time type with no precision keeps) are read too. Verifier 134 graded such a pair
-#: `physical.type_drift` (review), and that drift accounted for a `43` or `42883` of the reference
-#: query or of `max()` of the event-time column, which now ends the run. A quoted name, and on
-#: ClickHouse a string, inside a type is compared character by character, and a blank inside a name
-#: is content, where verifier 134 dropped every blank and case: `Enum8('a' = 1)` held as `Enum8('A'
-#: = 1)`, `"MyType"` as `"MYTYPE"` or `Int 64` as `Int64` is now `physical.type_drift`. A ratio
-#: term on a PostgreSQL kernel is exact by the same name: `sum()` of a `dec(18,2)`, `serial` or
-#: `pg_catalog.int8` column compiles, where verifier 134 left the ratio without reference SQL
-#: (`sql.ratio_inexact_term`), and an array of `numeric(p,s)` is no longer read as exact.
-#: CHECK_VERSION moves to 85 with it.
 #: 136 — the relations a PostgreSQL mart may be, and a column catalog the engine refused (ADR 0012,
 #: D2). A foreign table (relkind `f`), which none of `pg_tables`, `pg_views` and `pg_matviews`
 #: lists, is found through `pg_class`, where verifier 135 graded it `access.table_absent` (block).
@@ -179,7 +160,33 @@ API_VERSION = "auto-bi.io/v2alpha1"
 #: The existing bi.contract grading rule is unchanged: a spec the SELECT-only guard refuses blocks;
 #: CHECK_VERSION stays 86. Diagnostics and the availability of evidence change, so prior bundles
 #: must not be reused.
-VERIFIER_VERSION = "139"
+#: 140 — the write grants on a mart's descendants, and what a Greengage fork's materialized view and
+#: plan are (ADR 0013, E5). On every PostgreSQL kernel a table that inherits from a mart, at any
+#: depth (a partition or an `INHERITS` child), is asked about too: a role that holds INSERT, UPDATE,
+#: DELETE or TRUNCATE on it, INSERT or UPDATE on one of its columns, owns it, or reaches any of
+#: these through SET ROLE can change the mart's rows, and is `access.role_writable` (block) with the
+#: descendant named, where verifier 139 asked of the mart only; no materialized-view exemption
+#: applies to a descendant. The server's `version()` banner is asked once per run, when there is a
+#: plan or a materialized view, and read whole: a fork is a banner whose product field names
+#: Greenplum or Greengage Database, an MSVC build's banner (`PostgreSQL 13.2, compiled by Visual C++
+#: build 1914, 64-bit`) is vanilla, and a banner whose major is not its kernel number's reads as
+#: unanswered. On a fork older than the PostgreSQL 12 kernel (Greengage 6.32.0) a materialized view
+#: takes INSERT, UPDATE and DELETE (not TRUNCATE), so those write grants count as a table's, and so
+#: do all four when `version()` goes unanswered; verifier 139 exempted them on every kernel. On such
+#: a fork a clean role's evidence names each materialized view as one whose TRUNCATE grant was not
+#: counted, rather than deny the grant. A fork on the 12 kernel or newer (Greengage 7.5.1) plans a
+#: scan's rows per segment: its estimate is not read, so a product declaring `max_scanned_rows` is
+#: `cost.not_estimated` (review), where verifier 139 read one segment's share as the table's. An
+#: older fork's estimate is read from `EXPLAIN (VERBOSE, FORMAT JSON)`, but not when the plan has an
+#: External or Foreign Scan, a scan naming no relation, a relation's scan repeated on the inner side
+#: of a Nested Loop, in a SubPlan or on the recursive side of a Recursive Union, or a Bitmap Heap
+#: Scan, nor when a scanned relation or a leaf below it has no ANALYZE row in
+#: `pg_stat_last_operation`, or that catalog is refused. The questions verifier 140 added, and the
+#: ownership fragment every PostgreSQL privilege question shares, name their catalogs through
+#: `pg_catalog.`; the descendants are walked with UNION and counted once each. Vanilla PostgreSQL is
+#: read as before. Check grading is unchanged and CHECK_VERSION stays 86; the questions asked, the
+#: readings and their evidence change, so prior bundles must not be reused.
+VERIFIER_VERSION = "140"
 
 #: Bumped when a check's meaning changes, so an old evidence bundle is not read as if it
 #: had been graded by today's rule. Adding a *new* check is not such a change: no existing

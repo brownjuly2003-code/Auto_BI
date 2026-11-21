@@ -15,7 +15,7 @@ from auto_bi.verification.environment_probe import collect
 from auto_bi.verification.model import Severity
 from auto_bi.verification.release_gate import CHECK_VERSION, VERIFIER_VERSION
 from tests.test_environment_probe import WRITE_STATEMENT, postgres_engine
-from tests.test_postgres_column_write_privileges import pg_questions
+from tests.test_postgres_column_write_privileges import descendants_sql, pg_questions
 from tests.test_postgres_kernel_row_security import IDENTITY, KernelError
 from tests.test_postgres_set_role_reach import cost_recorder, with_runtime
 
@@ -62,6 +62,8 @@ class OwnershipEngine:
 
     def __call__(self, sql: str) -> list[dict[str, Any]]:
         self.asked.append(sql)
+        if "pg_inherits" in sql:
+            return []  # the mart has no partition or inheritance child
         if self.old and "rolbypassrls" in sql:
             raise KernelError('column "rolbypassrls" does not exist', "42703")
         if "AS version_num" in sql:
@@ -139,7 +141,7 @@ def test_mart_owner_blocks(options: dict[str, Any], holder: str) -> None:
     writes = [sql for sql in engine.asked if "has_table_privilege" in sql]
     for sql in writes:
         who = "r.oid" if "has_table_privilege(r.oid," in sql else "current_user"
-        assert f"pg_has_role({who}, c.relowner, 'USAGE')" in sql
+        assert f"pg_catalog.pg_has_role({who}, c.relowner, 'USAGE')" in sql
 
 
 @pytest.mark.parametrize("path", ["direct", "inherited", "set-role", "role-default"])
@@ -159,7 +161,7 @@ def test_schema_owner_blocks(path: str) -> None:
     for sql in engine.asked:
         if "has_table_privilege" in sql:
             who = "r.oid" if "has_table_privilege(r.oid," in sql else "current_user"
-            assert f"pg_has_role({who}, n.nspowner, 'USAGE')" in sql
+            assert f"pg_catalog.pg_has_role({who}, n.nspowner, 'USAGE')" in sql
 
 
 @pytest.mark.parametrize(
@@ -209,6 +211,8 @@ def test_privilege_evidence_precedes_ownership_across_marts_and_roles(granted: b
 
     def query(sql: str):
         rows = engine(sql)
+        if "pg_inherits" in sql:
+            return rows
         if "has_table_privilege" in sql:
             rows[0].update(insert=granted or None, column_update=granted or None)
             if not granted:
@@ -503,10 +507,12 @@ def test_view_ownership_uses_pg_class_without_table_kind_filter() -> None:
     assert "pg_class" in sql and "WHERE" not in sql
     assert sql.count("relkind") == 2 and "c.relkind AS relkind" in sql
     assert all(
-        catalog not in sql
-        for sql in engine.asked
-        for catalog in ("pg_inherits", "pg_depend", "pg_rewrite")
+        catalog not in sql for sql in engine.asked for catalog in ("pg_depend", "pg_rewrite")
     )
+    # `pg_inherits` is asked only for the mart's descendants, whose writes are the mart's
+    assert [sql for sql in engine.asked if "pg_inherits" in sql] == [
+        descendants_sql("dm.sales_daily")
+    ]
     for sql in engine.asked:
         if "has_table_privilege" in sql or "relrowsecurity" in sql or "pg_policy" in sql:
             assert 'to_regclass(\'"dm"."sales_daily"\')' in sql

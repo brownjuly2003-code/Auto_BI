@@ -285,8 +285,11 @@ def test_ordinary_catalog_sql_bytes(engine: str) -> None:
         "a14068adf36a63adcfae83954b08453a8b0bd2c92345f2e947ef17071fcf0ae1"
         if engine == "clickhouse"
         # verifier 136 (D2): the presence question also asks `pg_class` for a foreign
-        # table, and the write questions read `relkind` and, from PostgreSQL 17, `MAINTAIN`
-        else "54e18f3171c698b1c44779ec774aee142de2e6753cd221f20775d3ae95b19005"
+        # table, and the write questions read `relkind` and, from PostgreSQL 17, `MAINTAIN`;
+        # verifier 140 (E5): one more write question, about the mart's descendants, and the
+        # catalogs and functions of it and of the ownership columns it shares with the mart's
+        # write questions named through `pg_catalog.`
+        else "f0e41c90c1fea04acdae5b033360a2ebbff9c3461987cb36216be9c5fb6a6032"
     )
     assert hashlib.sha256(encoded).hexdigest() == expected
 

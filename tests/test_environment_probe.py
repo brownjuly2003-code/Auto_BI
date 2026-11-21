@@ -126,9 +126,34 @@ def postgres_engine(**overrides: list[dict[str, Any]]) -> FakeEngine:
         "pg_policy": [],
         "relrowsecurity": [{"enabled": False}],
         "count(*)": [{"rows_seen": 600, "max_event_time": date(2026, 8, 24)}],
+        # a mart with no partition or inheritance child; the marker outweighs the shorter
+        # `has_any_column_privilege` the same question mentions
+        DESCENDANTS: [],
+        # a vanilla kernel: the question is asked only by the matview and the plan rules
+        "version() AS version": [VANILLA],
     }
     answers.update(overrides)
     return FakeEngine(answers)
+
+
+#: The marker of the question about a mart's partitions and inheritance children.
+DESCENDANTS = "WITH RECURSIVE tree(oid) AS (SELECT i.inhrelid FROM pg_catalog.pg_inherits i"
+#: `version()` of a vanilla server, its parentheses Ubuntu's (a fork is told by its name).
+VANILLA = {
+    "version": "PostgreSQL 16.4 (Ubuntu 16.4-1.pgdg22.04+1) on x86_64-pc-linux-gnu",
+    "kernel_num": 160004,
+}
+#: What Greengage 6.32.0 and 7.5.1 answered (live), the build commit shortened.
+GG6 = {
+    "version": "PostgreSQL 9.4.26 (Greengage Database 6.32.0 build commit:544dae00) on "
+    "x86_64-unknown-linux-gnu",
+    "kernel_num": 90426,
+}
+GG7 = {
+    "version": "PostgreSQL 12.22 (Greengage Database 7.5.1 build commit:4c146673) on "
+    "x86_64-pc-linux-gnu",
+    "kernel_num": 120022,
+}
 
 
 # --- the rule with no exception -----------------------------------------------

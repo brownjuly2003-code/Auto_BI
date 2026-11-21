@@ -315,3 +315,131 @@ readings.
 - **WHEN** the collector decides which reference queries to execute
 - **THEN** that metric's runtime probe is withheld, and the readable `booked_at` reading does not
   stand in for it
+
+## Requirement: a fork's plan estimate is read only where it counts the table's rows
+
+Since verifier 140 (ADR 0013, E5) the PostgreSQL-family plan reading SHALL depend on the server's
+answer to `SELECT pg_catalog.version() AS version,
+pg_catalog.current_setting('server_version_num')::int AS kernel_num`, asked once per run when
+there is a plan. The banner SHALL be read whole, as `PostgreSQL <version>[suffix] [(<product>) ]on
+…`: the server is a fork only when the parenthesised product field right before ` on ` starts
+with `Greenplum Database ` or `Greengage Database `, and the fork's name is that field up to
+` build`. A vanilla package's field (`(Ubuntu 16.4-1.pgdg22.04+1)`, `(Homebrew)`) and anything
+after ` on ` (a compiler path that says Greenplum) do not make a fork. A banner of the second
+form, `PostgreSQL <version>[suffix], compiled by Visual C++ build <digits>, <32|64>-bit…`, as
+vanilla PostgreSQL built for Windows with MSVC writes it (`PostgreSQL 13.2, compiled by Visual
+C++ build 1914, 64-bit`, `PostgreSQL 15beta1, compiled by …`) — no platform and no product
+field, the suffix that of the first form less a comma (`beta1`, `rc1`, `devel`) — SHALL be read
+as vanilla; what follows `-bit` is not read. A space or a product field between the version and
+`, compiled by`, a banner cut off before its build number or its `NN-bit`, is not this form.
+The banner's major SHALL
+match the kernel number — `kernel_num // 10000` from `100000`, `(kernel_num // 10000,
+kernel_num // 100 % 100)` below it. A banner that does not parse this way, a major that does not
+match, or a kernel number that is not an integer is an unanswered server.
+
+- On vanilla PostgreSQL the plan SHALL be asked and read as before verifier 140.
+- On a fork whose kernel is at least `120000` the estimate SHALL NOT be read: Greengage 7.5.1
+  plans the rows a scan node reads per segment (46 of a 91-row mart on two segments, live), and
+  the gate does not scale them back. The plan's evidence SHALL say so (`… per segment, not per
+  table …`); under a `max_scanned_rows` ceiling the reading is `cost.not_estimated` (review).
+- When the server is unanswered, the estimate SHALL NOT be read.
+- These two reasons SHALL be said before the others an answered plan is not read for (a scan
+  with a `Filter`, a plan that scans nothing). A refused `EXPLAIN` and an answer that holds no
+  plan are said as before verifier 140, whatever the server.
+- On a fork whose kernel is below `120000` (Greengage 6.32.0, which plans the whole table, live)
+  the plan SHALL be asked as `EXPLAIN (VERBOSE, FORMAT JSON)`, whose scan nodes carry their
+  schema. The whole plan tree SHALL be walked before any scan is picked out. The estimate
+  SHALL NOT be read, the evidence naming the shape, when the tree has one of the shapes named
+  below; a tree of any other shape SHALL be read as the sum of its scans' estimates. The list
+  names the shapes the gate refuses, not the shapes it knows to be a sum: a node type it does
+  not name is read as a scan that runs once (backlog, 2026-11-20). The refused shapes:
+  - an `External Scan` or a `Foreign Scan` anywhere, named or not (6.32.0 plans an external
+    table at 1000000 rows whatever it holds, live);
+  - a node whose type ends in `Scan` and that names no relation, other than a `Subquery Scan`,
+    `CTE Scan`, `Values Scan`, `WorkTable Scan` or `Bitmap Index Scan`, which read no relation
+    of their own;
+  - a scan of a relation on the inner side of a `Nested Loop` (its `Parent Relationship` is
+    `Inner`, or, when the plan does not say, it is not the loop's first child) or inside a
+    `SubPlan`, at any depth: it runs once per outer row;
+  - a scan of a relation on the recursive side of a `Recursive Union` (its `Parent Relationship`
+    is `Inner`, or, when the plan does not say, it is not the union's first child), at any
+    depth: it runs once per round of the recursion. 6.32.0 plans a recursive CTE with the
+    planner under ORCA too, the non-recursive side the `Outer` child and the recursive side the
+    `Inner` one (live); a scan on the non-recursive side is read as any other. The
+    `WorkTable Scan` every recursive side holds names no relation and refuses nothing;
+  - a `Bitmap Heap Scan` or `Dynamic Bitmap Heap Scan`: its estimate is what survives its
+    recheck.
+
+  Otherwise the `Filter` and no-scan rules apply as on vanilla, and then the estimate SHALL NOT
+  be read when a scan node names no schema, when the engine refuses `pg_stat_last_operation`,
+  or when an `ANALYZE` row in `pg_stat_last_operation` is missing for a scanned relation or for
+  a leaf below one in `pg_inherits` at any depth. ORCA scans a partitioned mart as one `Dynamic
+  Seq Scan` naming only its root, and a partition added after the root's `ANALYZE` has no
+  statistics. A middle level of two-level partitioning gets no `ANALYZE` row when its root is
+  analysed (6.32.0, live) and holds no rows of its own, so it is not required unless the plan
+  scans it by name. 6.32.0 estimates a table it never analysed at 1 row under ORCA (live).
+
+Scaling a per-segment estimate back to the table is not done (backlog, 2026-11-20). How vanilla
+reads the same plan shapes did not change in E5 (backlog, 2026-11-20).
+
+### Scenario: vanilla PostgreSQL is read as before
+
+- **GIVEN** a server whose `version()` names PostgreSQL 16.4 from a Debian package, or Homebrew's,
+  or a bare build compiled by `/opt/Greenplum/bin/gcc`, or 17beta1, or 9.4.26, or 13.2, 9.6.24,
+  15beta1 or 16rc1 built with MSVC (`PostgreSQL 13.2, compiled by Visual C++ build 1914,
+  64-bit`), each with its own kernel number
+- **WHEN** the plan is read
+- **THEN** the plan question is `EXPLAIN (FORMAT JSON)` and the reading and its evidence are those
+  of verifier 139
+
+### Scenario: a banner that does not read as its kernel is an unanswered server
+
+- **GIVEN** a `version()` of `90426`, or a Greengage 6.32.0 banner with kernel number `120022`,
+  or an MSVC banner whose major is not the kernel's, one with a space or a product field
+  between the version and `, compiled by Visual C++`, or one cut off before its build number or
+  its `NN-bit`
+- **WHEN** the plan is read
+- **THEN** there is no `scanned_rows`, and the evidence says `version()` went unanswered
+
+### Scenario: Greengage 7 is per segment
+
+- **GIVEN** a server whose `version()` names Greengage 7.5.1 with `server_version_num` 120022
+- **WHEN** the plan is read under a `max_scanned_rows` ceiling
+- **THEN** there is no `scanned_rows`, the evidence says the rows are per segment, and the cost
+  check reports `cost.not_estimated`
+
+### Scenario: the server's reason comes first
+
+- **GIVEN** Greengage 7.5.1 or an unanswered server, and a plan whose scan has a `Filter`, or a
+  plan that scans nothing
+- **WHEN** the plan is read
+- **THEN** the evidence is the per-segment or unanswered-server reason
+
+### Scenario: an external or never-analysed relation on Greengage 6 is not read
+
+- **GIVEN** a server whose `version()` names Greengage 6.32.0, and a plan with an `External Scan`,
+  or a scanned relation `pg_stat_last_operation` holds no `ANALYZE` for, or a `Dynamic Seq Scan`
+  of a root with a leaf it holds no `ANALYZE` for, or a refused `pg_stat_last_operation`
+- **WHEN** the plan is read
+- **THEN** there is no `scanned_rows`, the evidence names the reason, and no `cost.over_budget` is
+  reported
+
+### Scenario: a plan that is not a sum of table reads on Greengage 6 is not read
+
+- **GIVEN** the same server and a plan with a `Function Scan`, a scan on the inner side of a
+  `Nested Loop`, a scan inside a `SubPlan`, a scan on the recursive side of a `Recursive Union`
+  (named `Inner`, or its second child where the plan does not say), or a `Bitmap Heap Scan`
+- **WHEN** the plan is read
+- **THEN** there is no `scanned_rows`, the evidence names the shape, and
+  `pg_stat_last_operation` is not asked
+
+### Scenario: an analysed Greengage 6 table is read
+
+- **GIVEN** the same server and a plan of scans that each run once (a `Hash Join` under a
+  `Subquery Scan`, say, or a `Recursive Union` whose only relation scan is on its non-recursive
+  side), whose every scanned relation and every leaf below it has an `ANALYZE` row
+- **WHEN** the plan is read
+- **THEN** `scanned_rows` is the estimate of `EXPLAIN (VERBOSE, FORMAT JSON)`
+
+Tests: `tests/test_postgres_fork_rules.py`, `tests/test_decision_live_greengage.py` (live, not
+in CI).

@@ -396,6 +396,18 @@ password auth): the same states for the same drifts (`max(jsonb)` 42883 too), 17
 no CI job starts that kernel, so nothing keeps the file running there. The cases the catalog does
 not explain are asserted offline.
 
+E5 (ADR 0013) ran Greengage clusters built from source on the Mac — 6.32.0 (`544dae00`, the
+9.4.26 kernel) and 7.5.1 (`4c146673`, the 12.22 kernel), two segments each
+([pilot record](../pilot/2026-11-20-e5-greengage/README.md)). `tests/test_decision_live_greengage.py`
+asserts on both, every table `DISTRIBUTED BY` a named column: the clean run, append-optimized
+row and column marts, a mart partitioned in the legacy syntax, a write grant on a partition, write
+grants on a materialized view, a readable external mart, a mart never analysed, a `NOINHERIT`
+role that reaches a writer through `SET ROLE`, and a type drift of a column outside the
+distribution; 10 of 10 on each (verifier 140). No CI job starts either cluster.
+`tests/test_decision_live_postgres.py` refuses a server whose `version()` names a fork: its
+tables leave the distribution to the engine, which takes the first column, `date`, and refuses
+to retype it (`0A000`, live).
+
 ## Refusals read by the code (S8)
 
 Since verifier 132 an answer the probe asks about the environment is a refusal on ClickHouse
@@ -662,10 +674,10 @@ not establish that the current typed compiler emits that SQL from an ordinary in
 
 - The answers of a query that no longer fits the mart (S7, S7b) were observed live on
   ClickHouse 24.8.14.39, PostgreSQL 16.15 and the PostgreSQL 9.4.26 kernel of Greenplum 6 and
-  Greengage 6 (F3). Greenplum and Greengage take the PostgreSQL path, but a kernel is not
-  either: their own catalogs, MPP, distribution and planner (GPORCA, `Motion` nodes in the
-  `EXPLAIN` the cost facts are read from) are not covered, and no stand of either has been
-  run.
+  Greengage 6 (F3), and the scenarios above on Greengage 6.32.0 and 7.5.1 (E5). Greenplum was
+  not run, nor any other Greengage release: a release whose `version()` the live file does not
+  recognise is refused there, and the gate reads a fork by its name and kernel number only.
+  Distribution and partition layout are not read on either release.
   A retype answered with another state — `42804 datatype_mismatch`, which no drift produced on
   16.15 or on the 9.4.26 kernel — still ends the run as above.
 - A code or a state is taken to mean a drift by its kind alone — a column gone for `47` and
@@ -698,6 +710,25 @@ not establish that the current typed compiler emits that SQL from an ordinary in
   `access.role_writable` — an error toward the block. What the server applies on its own side —
   the grants and row security of the user it signs in as — is not observed: `dwh.access` and
   `dwh.security` grade what the local catalog says of the foreign table.
+- A writable external table as a mart is not readable: `count(*)` and `max()` over it answer
+  `42809` on Greengage 6.32.0 and 7.5.1 (live), outside the refusal set, and the run ends with
+  exit 2 «cannot ask greengage …» and no bundle. A readable external table's write grants are
+  counted as a table's although the engine refuses every write of it (6.32.0: `INSERT` and
+  `TRUNCATE` `42809`, `UPDATE` and `DELETE` `0A000`; 7.5.1: `55000`, `0A000`, `0A000`, `42809`;
+  live) — an error toward the block.
+- Under `optimizer = off` Greengage 6.32.0 plans an empty partition at one row, so a partitioned
+  mart's estimate exceeds its rows by the number of its empty partitions (live) — an error toward
+  `cost.over_budget`. On 7.5.1 the estimate is per segment (47 for 91 rows on two segments with
+  one empty partition, live), was not compared with the rows, and is not read. The plan's
+  evidence names every partition it scans, however many; the descendants' write evidence names
+  at most three per privilege and counts the rest.
+- Greengage 7.5.1 plans a scan's rows per segment and the gate does not scale them back: its
+  plan gives no reading (`cost.not_estimated` under a rows ceiling), and an over-budget query
+  there is not caught by `max_scanned_rows`. On Greengage 6.32.0 an external scan, a table
+  `pg_stat_last_operation` holds no `ANALYZE` for (or a partition below it), and a plan that is
+  not a sum of single table reads (a repeated inner scan, a bitmap heap scan, a scan naming no
+  relation) give no reading either; a table analysed once is read whatever was loaded since —
+  `pg_stat_last_operation` says that it was analysed, not when its statistics went stale.
 - `MAINTAIN` is weighed as `has_table_privilege` answers it, which, as for every write
   privilege, does not ask for `USAGE` on the view's schema (D2): a role that holds it but cannot
   reach the schema is graded writable — an error toward the block (17.12, live: `SET ROLE

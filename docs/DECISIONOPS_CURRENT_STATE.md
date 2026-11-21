@@ -1,6 +1,6 @@
 # Auto_BI DecisionOps — текущее состояние
 
-**Обновлено:** 2026-11-20 · **Версии evidence:** `VERIFIER_VERSION=139`, `CHECK_VERSION=86`
+**Обновлено:** 2026-11-21 · **Версии evidence:** `VERIFIER_VERSION=140`, `CHECK_VERSION=86`
 (что меняла каждая — [spec](specs/evidence-format-versions.md))
 
 Поведение описывают [specs](README.md#поведенческие-контракты-decisionops), дизайн —
@@ -78,9 +78,9 @@ investigation: четыре pure version-pinned skill над supplied canonical 
 - Governance reviewed-запроса отвечает «объявлено ли поле», а не «откуда значение»; что нельзя
   приписать без догадки, — `asset.query_fields_unchecked`. Связывание с `WITH` и CTE
   консервативно там, где оно неоднозначно (ARCHITECTURE §7.5).
-- Дрейф по SQLSTATE (42703/42883) живьём проверен на PostgreSQL 16.15 и ядре 9.4.26, не на
-  Greenplum/Greengage; смена типа с другим SQLSTATE (42804) — exit 2 на любом ядре
-  ([spec](specs/unanswered-engine.md)).
+- Дрейф по SQLSTATE (42703/42883) живьём — PostgreSQL 16.15 и ядро 9.4.26, не Greengage;
+  42804 — exit 2 ([spec](specs/unanswered-engine.md)). План Greengage 7 не читается
+  (`cost.not_estimated`).
 - PostgreSQL `max_scanned_bytes` — `cost.not_measured` (review): API 14–18 не даёт
   exact-query scanned bytes (ARCHITECTURE §8.2).
 - Gate сам не исполняет **verified-asset SQL** — это делает `decision capture`. Подпись
@@ -119,9 +119,9 @@ PEM вне checkout и evidence.
 [ADR 0012](adr/0012-post-finish-development.md) и E1–E3
 [ADR 0013](adr/0013-entry-points-to-proven-path.md) — в `main`: основной путь
 закрыт на снимке инвентаря ([E3](pilot/2026-11-18-e3-inventory-snapshot/README.md)).
-[E4a](pilot/2026-11-18-e4a-rendered-sql/README.md) и E4b — `0.9.0`. E7 (HTML-отчёт прогона,
-[spec](specs/run-report.md)) — ветка `e7-run-report`, не опубликован; дальше E5, E6,
-[бэклог](DECISIONOPS_BACKLOG.md).
+[E4a](pilot/2026-11-18-e4a-rendered-sql/README.md) и E4b — `0.9.0`. E7
+([spec](specs/run-report.md)) и E5 ([пилот](pilot/2026-11-20-e5-greengage/README.md)) —
+ветка `e5-greengage`, не опубликованы; дальше E6, [бэклог](DECISIONOPS_BACKLOG.md).
 
 Не начинать без нового решения:
 

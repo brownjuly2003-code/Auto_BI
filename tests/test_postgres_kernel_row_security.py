@@ -19,6 +19,7 @@ from tests.test_environment_probe import (
 )
 from tests.test_postgres_column_write_privileges import (
     column_sql,
+    descendants_sql,
     pg_questions,
     role_engine,
     table_sql,
@@ -50,10 +51,11 @@ TABLE_WRITE = (
     # the 9.4.26 kernel refuses the word `MAINTAIN`: the server picks, and answers false (live)
     "CASE WHEN current_setting('server_version_num')::int >= 170000 "
     "THEN has_table_privilege('\"dm\".\"sales_daily\"', 'MAINTAIN') ELSE false END AS maintain, "
-    "pg_get_userbyid(c.relowner) AS owner_name, "
-    "pg_has_role(current_user, c.relowner, 'USAGE') AS owns_mart, "
-    "pg_get_userbyid(n.nspowner) AS schema_owner_name, "
-    "pg_has_role(current_user, n.nspowner, 'USAGE') AS owns_schema, c.relkind AS relkind "
+    "pg_catalog.pg_get_userbyid(c.relowner) AS owner_name, "
+    "pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE') AS owns_mart, "
+    "pg_catalog.pg_get_userbyid(n.nspowner) AS schema_owner_name, "
+    "pg_catalog.pg_has_role(current_user, n.nspowner, 'USAGE') AS owns_schema, "
+    "c.relkind AS relkind "
     'FROM (SELECT to_regclass(\'"dm"."sales_daily"\') AS oid) mart '
     "LEFT JOIN pg_class c ON c.oid = mart.oid "
     "LEFT JOIN pg_namespace n ON n.oid = c.relnamespace"
@@ -86,6 +88,11 @@ MART_QUESTIONS = [
     "AND a.attnum > 0 AND NOT a.attisdropped",
 ]
 PLAN = "EXPLAIN (FORMAT JSON) SELECT sum(revenue) FROM dm.sales_daily"
+#: Asked once, before the first plan: a fork's scan estimates are read by other rules.
+SERVER = (
+    "SELECT pg_catalog.version() AS version, "
+    "pg_catalog.current_setting('server_version_num')::int AS kernel_num"
+)
 
 
 class KernelError(Exception):
@@ -159,8 +166,10 @@ def test_questions_of_old_kernel(engine_name: str) -> None:
         OLD_IDENTITY,
         TABLE_WRITE,
         COLUMN_WRITE,
+        descendants_sql(MART),
         REACH,
         *MART_QUESTIONS,
+        SERVER,
         PLAN,
     ]
 
@@ -213,7 +222,7 @@ def test_superuser_keeps_evidence(engine_name: str) -> None:
     assert facts.role.evidence == "a superuser, whose writes no privilege check can stop"
     assert facts.role.bypasses_row_security is None
     assert [item.code for item in check_access(scope, facts)] == ["access.role_writable"]
-    assert engine.asked == [IDENTITY, VERSION, OLD_IDENTITY, *MART_QUESTIONS, PLAN]
+    assert engine.asked == [IDENTITY, VERSION, OLD_IDENTITY, *MART_QUESTIONS, SERVER, PLAN]
     assert calls == []
 
 
@@ -241,7 +250,7 @@ def test_unanswered_identity_blocks(engine_name: str, answer: Any, fields: str |
     assert facts.role.name == ("gate_ro" if fields == "superuser status" else "unknown")
     assert facts.role.bypasses_row_security is None
     assert [item.code for item in check_access(scope, facts)] == ["access.role_writable"]
-    assert engine.asked == [IDENTITY, VERSION, OLD_IDENTITY, *MART_QUESTIONS, PLAN]
+    assert engine.asked == [IDENTITY, VERSION, OLD_IDENTITY, *MART_QUESTIONS, SERVER, PLAN]
     assert calls == []
 
 
@@ -313,7 +322,7 @@ def test_modern_kernel_questions_unchanged(engine_name: str) -> None:
     assert facts.role.bypasses_row_security is False
     assert VERSION not in engine.asked
     assert engine.asked[0] == IDENTITY
-    assert engine.asked[1:4] == [TABLE_WRITE, COLUMN_WRITE, REACH]
+    assert engine.asked[1:5] == [TABLE_WRITE, COLUMN_WRITE, descendants_sql(MART), REACH]
     assert check_access(scope, facts) == []
     assert calls
 

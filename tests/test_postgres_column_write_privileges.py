@@ -48,14 +48,44 @@ def table_sql(mart: str) -> str:
     )
     return (
         f"SELECT {privileges}, {maintain_sql(f"'{mart}'")}, "
-        "pg_get_userbyid(c.relowner) AS owner_name, "
-        "pg_has_role(current_user, c.relowner, 'USAGE') AS owns_mart, "
-        "pg_get_userbyid(n.nspowner) AS schema_owner_name, "
-        "pg_has_role(current_user, n.nspowner, 'USAGE') AS owns_schema, "
+        "pg_catalog.pg_get_userbyid(c.relowner) AS owner_name, "
+        "pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE') AS owns_mart, "
+        "pg_catalog.pg_get_userbyid(n.nspowner) AS schema_owner_name, "
+        "pg_catalog.pg_has_role(current_user, n.nspowner, 'USAGE') AS owns_schema, "
         "c.relkind AS relkind "
         f"FROM (SELECT to_regclass('{mart}') AS oid) mart "
         "LEFT JOIN pg_class c ON c.oid = mart.oid "
         "LEFT JOIN pg_namespace n ON n.oid = c.relnamespace"
+    )
+
+
+def descendants_sql(mart: str, holder: str = "current_user") -> str:
+    """The one question about every partition and inheritance child of `mart`, at any depth."""
+    mart = '"' + mart.replace(".", '"."') + '"'
+    privileges = (
+        ", ".join(
+            f"pg_catalog.has_table_privilege({holder}, c.oid, '{privilege}') AS "
+            f"{privilege.lower()}"
+            for privilege in ("INSERT", "UPDATE", "DELETE", "TRUNCATE")
+        )
+        + ", "
+        + ", ".join(
+            f"pg_catalog.has_any_column_privilege({holder}, c.oid, '{privilege}') "
+            f"AS column_{privilege.lower()}"
+            for privilege in ("INSERT", "UPDATE")
+        )
+    )
+    return (
+        f"SELECT c.oid AS oid, n.nspname AS schema, c.relname AS relname, {privileges}, "
+        "pg_catalog.pg_get_userbyid(c.relowner) AS owner_name, "
+        f"pg_catalog.pg_has_role({holder}, c.relowner, 'USAGE') AS owns_mart, "
+        "pg_catalog.pg_get_userbyid(n.nspowner) AS schema_owner_name, "
+        f"pg_catalog.pg_has_role({holder}, n.nspowner, 'USAGE') AS owns_schema "
+        "FROM (WITH RECURSIVE tree(oid) AS (SELECT i.inhrelid FROM pg_catalog.pg_inherits i "
+        f"WHERE i.inhparent = pg_catalog.to_regclass('{mart}') UNION SELECT i.inhrelid "
+        "FROM pg_catalog.pg_inherits i JOIN tree t ON i.inhparent = t.oid) SELECT oid FROM tree) d "
+        "JOIN pg_catalog.pg_class c ON c.oid = d.oid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ORDER BY n.nspname, c.relname"
     )
 
 
@@ -95,12 +125,15 @@ def pg_questions() -> EnvironmentQuestions:
 
 
 def assert_questions(engine: FakeEngine, marts: tuple[str, ...] = (MART,)) -> None:
-    table_queries = [sql for sql in engine.asked if "has_table_privilege" in sql]
+    descendant_queries = [sql for sql in engine.asked if "pg_inherits" in sql]
+    asked = [sql for sql in engine.asked if "pg_inherits" not in sql]
+    table_queries = [sql for sql in asked if "has_table_privilege" in sql]
     column_queries = [
-        sql for sql in engine.asked if "has_any_column_privilege" in sql and "'SELECT'" not in sql
+        sql for sql in asked if "has_any_column_privilege" in sql and "'SELECT'" not in sql
     ]
     assert table_queries == [table_sql(mart) for mart in marts]
     assert column_queries == [column_sql(mart) for mart in marts]
+    assert descendant_queries == [descendants_sql(mart) for mart in marts]
     assert not any(OUTSIDE in sql for sql in engine.asked)
     assert not any(WRITE_STATEMENT.match(sql) for sql in engine.asked)
 

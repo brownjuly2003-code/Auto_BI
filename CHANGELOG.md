@@ -32,6 +32,32 @@
   `model_dump` инспекции ни манифест, ни его digest. Демо-workflow
   запинен на коммит Action без этого входа и отчёт пока не прикладывает.
 
+### Fixed
+
+- **E5 — Greengage 6 и 7 на живом стенде** ([ADR 0013](docs/adr/0013-entry-points-to-proven-path.md),
+  п. E5; [пилот](docs/pilot/2026-11-20-e5-greengage/README.md)): `decision verify --dwh
+  greengage|greenplum|postgres` прогнан на Greengage 6.32.0 и 7.5.1, собранных из исходников.
+  Три ложных `pass` закрыты, `VERIFIER_VERSION` 139 → 140 (`CHECK_VERSION` 86):
+  - запись роли в партицию или `INHERITS`-потомка витрины — теперь `access.role_writable`
+    (block): потомки любого уровня спрашиваются через `pg_inherits` на всём PostgreSQL-пути, для
+    текущей роли и ролей, достижимых `SET ROLE`
+    ([спека](docs/specs/environment-access.md));
+  - гранты записи на materialized view считаются на форке с ядром до 12 (Greengage 6 пишет в
+    matview `INSERT`/`UPDATE`/`DELETE`) и когда сервер не сказал, кто он; на ванильном
+    PostgreSQL и форке с ядром от 12 — как раньше, не считаются;
+  - оценка плана на форке: с ядром от 12 не читается (Greengage 7 считает строки на сегмент) —
+    `cost.not_estimated`; с ядром до 12 спрашивается через `EXPLAIN (VERBOSE, FORMAT JSON)` и
+    не читается в перечисленных формах: `External`/`Foreign Scan`, скан без имени отношения,
+    скан отношения на внутренней стороне вложенного соединения, в `SubPlan` или на рекурсивной
+    стороне `Recursive Union`, `Bitmap Heap Scan`, читаемое отношение или лист под ним без
+    `ANALYZE` в `pg_stat_last_operation` ([спека](docs/specs/environment-readings.md)).
+
+  Форк узнаётся по полю продукта в баннере `version()`, сверенному с `server_version_num`
+  (баннер MSVC-сборок PostgreSQL для Windows читается как ваниль); вопросы, добавленные
+  срезом, называют каталоги и функции через `pg_catalog.`. Ответы и evidence
+  ванильного PostgreSQL не изменились; прежние bundle переиспользовать нельзя. Что стенд показал
+  и что не исправлено — [бэклог](docs/DECISIONOPS_BACKLOG.md).
+
 ## [0.9.0] - 2026-11-19
 
 Версия checkout для публикации E4a и E4b

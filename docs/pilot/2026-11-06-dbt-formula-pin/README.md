@@ -45,21 +45,22 @@ uv run auto_bi decision pin docs/pilot/2026-11-06-dbt-formula-pin/dbt/candidate/
 
 ## Прогоны
 
-Все три прогона: verifier 139, check 86, `created_at=2026-11-06T12:00:00Z`, окружение
+Все три прогона: verifier 140, check 86, `created_at=2026-11-06T12:00:00Z`, окружение
 `synthetic-offline`, `content_hashed`, по 17 артефактов в каждом. Каждый прогон лежит в
 `evidence/<случай>/`. Записаны verifier 129 (S4) и перезаписаны verifier 130 (S7),
 131 (S7b), 132 (S8, 2026-11-08), 133 (F1, 2026-11-09), 134 (F2, 2026-11-09), 135 (D1,
-2026-11-13), 136 (D2, 2026-11-13), 137 (D4a, 2026-11-13), 138 (D4b, 2026-11-14) и 139 (E1, 2026-11-17): каждый раз
+2026-11-13), 136 (D2, 2026-11-13), 137 (D4a, 2026-11-13), 138 (D4b, 2026-11-14), 139 (E1, 2026-11-17)
+и 140 (E5, 2026-11-20): каждый раз
 изменились только `run_id`, `verifier_version` и `reports/summary.md`, который их называет
 (номера check в bundle нет); прежние bundles — `git show <коммит>:<путь>` (`e7df7b9` —
 verifier 129, `287e686` — 130, `5f8335f` — 131, `df01190` — 132, `443c99b` — 133, `47dc983` —
-134, `34da3d0` — 135, `9407f8c` — 136, `bf4509b` — 137, `63c9d1b` — 138).
+134, `34da3d0` — 135, `9407f8c` — 136, `bf4509b` — 137, `63c9d1b` — 138, `7ff6c5f` — 139).
 
 | Случай | Кандидат | Run | Evidence digest | Вердикт |
 |---|---|---|---|---|
-| `repinned` | `candidate-repinned` + `dbt/candidate` | `run-ccb1ab9b367b0b1c` | `sha256:7a8ed35eceac20a7126430a601296685b66573fa5277181de37a70daeb722fdc` | `block`, exit 4 |
-| `drift` | `candidate-drift` + `dbt/candidate` | `run-8b71dc732a4cfb7d` | `sha256:caca4eff40f0eabad2827981529a6ef1da3b10d789fcf0a9b9711fe510640bcd` | `block`, exit 4 |
-| `control` | `base` + `dbt/base` | `run-3c655cdb003d0bc2` | `sha256:b86d0916002319ac5a51c7921931dbd2f61e6bdfb74281d9b1fd3572e93ef7ed` | `pass_with_advisory`, exit 0 |
+| `repinned` | `candidate-repinned` + `dbt/candidate` | `run-e23e38f3ac97c372` | `sha256:64a8997b3480cbadb4d2d7a19890e9f78667e5b56551eb36b379aab82f1666fc` | `block`, exit 4 |
+| `drift` | `candidate-drift` + `dbt/candidate` | `run-cc8e5f007973e73b` | `sha256:3c303eb93a89807ea9a4acdb0b92628166179562ba156aa02a72aa5b6e1d68cb` | `block`, exit 4 |
+| `control` | `base` + `dbt/base` | `run-84450b6b40f468dc` | `sha256:e42e74d366d315b6088acdd296d5a033beeec75a166ffcba07ce4d014291538d` | `pass_with_advisory`, exit 0 |
 
 - **repinned.** Diff называет review `metric.formula_changed`: типизированная формула,
   разрешённая из артефакта, сменила знаменатель с `sum(revenue)` на `sum(net_revenue)`. Рядом —
@@ -91,7 +92,7 @@ error: semantic ref docs/pilot/2026-11-06-dbt-formula-pin/candidate-repinned tak
 
 ```bash
 uv run auto_bi decision evidence docs/pilot/2026-11-06-dbt-formula-pin/evidence/repinned \
-  --expect-digest sha256:7a8ed35eceac20a7126430a601296685b66573fa5277181de37a70daeb722fdc
+  --expect-digest sha256:64a8997b3480cbadb4d2d7a19890e9f78667e5b56551eb36b379aab82f1666fc
 ```
 
 Воспроизведение в новом временном каталоге. Для `drift` в `--candidate` подставляется

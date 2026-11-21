@@ -260,12 +260,21 @@ def _cli(args: list[str], env: dict[str, str], cwd: Path) -> subprocess.Complete
 
 
 def _product(
-    stand: Stand, tmp_path: Path, budgets: tuple[str, ...] = WITHIN, captured_at: str = FRESH_AT
+    stand: Stand,
+    tmp_path: Path,
+    budgets: tuple[str, ...] = WITHIN,
+    captured_at: str = FRESH_AT,
+    *,
+    dwh: str = "postgres",
 ) -> Path:
-    """The fixture's product on PostgreSQL types, its asset's result captured from the stand."""
+    """The fixture's product on PostgreSQL types, its asset's result captured from the stand.
+
+    `dwh` is the engine the model declares and the gate is told it is connected to;
+    `tests/test_decision_live_greengage.py` lays the same product as `greengage`.
+    """
     root = tmp_path / "product"
     laid = subprocess.run(
-        [sys.executable, str(FIXTURE), str(root), "postgres", f"asset={REVIEWED}", *budgets],
+        [sys.executable, str(FIXTURE), str(root), dwh, f"asset={REVIEWED}", *budgets],
         capture_output=True,
         text=True,
         timeout=120,
@@ -279,7 +288,7 @@ def _product(
             "--candidate",
             str(root / "candidate"),
             "--dwh",
-            "postgres",
+            dwh,
             "--environment",
             "live-postgres",
             "--captured-at",
@@ -294,7 +303,7 @@ def _product(
     return root
 
 
-def _verify_argv(root: Path, evidence: Path, created_at: str) -> list[str]:
+def _verify_argv(root: Path, evidence: Path, created_at: str, dwh: str = "postgres") -> list[str]:
     return [
         "verify",
         str(root / "contracts"),
@@ -311,7 +320,7 @@ def _verify_argv(root: Path, evidence: Path, created_at: str) -> list[str]:
         "--product",
         PRODUCT_ID,
         "--dwh",
-        "postgres",
+        dwh,
         "--environment",
         "live-postgres",
         "--created-at",
@@ -328,10 +337,11 @@ def _verify(
     *,
     created_at: str = FRESH_AT,
     user: str = GATE_USER,
+    dwh: str = "postgres",
 ) -> Run:
     evidence = root.parent / "evidence"
     done = _cli(
-        _verify_argv(root, evidence, created_at),
+        _verify_argv(root, evidence, created_at, dwh),
         _env(stand, user, stand.gate_password),
         root.parent,
     )
@@ -414,6 +424,82 @@ def test_a_role_that_can_write_blocks(stand: Stand, tmp_path: Path) -> None:
         "dwh.cost": ["cost.not_measured"],
     }
     assert run.cost["executions"] == []
+    assert run.verdict == "block"
+
+
+def _as_parent(stand: Stand, kind: str) -> str:
+    """The mart made the parent of a child holding September, by `kind`; returns the child.
+
+    `partition` moves the mart's rows into a declarative partitioning of the mart's name, its
+    rows split over two partitions; `inheritance` adds an empty `INHERITS` child to the mart
+    as it is. Either way the mart reads the same 91 rows, and the gate role is granted SELECT
+    on the mart alone.
+    """
+    if kind == "partition":
+        stand.run("ALTER TABLE dm.sales_daily RENAME TO sales_daily_rows")
+        stand.run(
+            "CREATE TABLE dm.sales_daily (LIKE dm.sales_daily_rows) PARTITION BY RANGE (date)"
+        )
+        stand.run(
+            "CREATE TABLE dm.sales_daily_early PARTITION OF dm.sales_daily "
+            "FOR VALUES FROM (MINVALUE) TO ('2026-09-01')"
+        )
+        stand.run(
+            "CREATE TABLE dm.sales_daily_m09 PARTITION OF dm.sales_daily "
+            "FOR VALUES FROM ('2026-09-01') TO (MAXVALUE)"
+        )
+        stand.run("INSERT INTO dm.sales_daily SELECT * FROM dm.sales_daily_rows")
+        stand.run(f"GRANT SELECT ON dm.sales_daily TO {GATE_USER}")
+    else:
+        stand.run("CREATE TABLE dm.sales_daily_m09 () INHERITS (dm.sales_daily)")
+        stand.run("ANALYZE dm.sales_daily_m09")
+    stand.run("ANALYZE dm.sales_daily")
+    return "dm.sales_daily_m09"
+
+
+@pytest.mark.parametrize("privilege", ["INSERT", "DELETE"])
+@pytest.mark.parametrize("kind", ["partition", "inheritance"])
+def test_a_role_that_can_write_a_descendant_of_the_mart_blocks(
+    stand: Stand, tmp_path: Path, kind: str, privilege: str
+) -> None:
+    """E5 (ADR 0013): a write on a partition or an inheritance child of the mart writes the
+    mart's rows, the mart's own grants SELECT only — the count the gate reads moves. Verifier
+    139 asked the mart alone and passed the role; the descendant's write blocks, worded alike
+    for both kinds."""
+    if kind == "partition" and stand.version < 100000:
+        pytest.skip("declarative partitioning came with PostgreSQL 10")
+    root = _product(stand, tmp_path)
+    child = _as_parent(stand, kind)
+    stand.run(f"GRANT SELECT, {privilege} ON {child} TO {GATE_USER}")
+    write = (
+        f"INSERT INTO {child} (date, store_id, revenue) VALUES (date '{DAY}', 1, 1)"
+        if privilege == "INSERT"
+        else f"DELETE FROM {child}"
+    )
+    with _signed_in(stand, GATE_USER) as gate, gate.transaction(force_rollback=True):
+        gate.execute(write)
+        moved = gate.execute("SELECT count(*) FROM dm.sales_daily").fetchone()[0]
+    # September holds 12 of the 91 days; the inheritance child is empty, its DELETE a no-op
+    # the role was allowed all the same
+    assert (
+        moved
+        == {
+            ("partition", "INSERT"): ROWS + 1,
+            ("inheritance", "INSERT"): ROWS + 1,
+            ("partition", "DELETE"): ROWS - 12,
+            ("inheritance", "DELETE"): ROWS,
+        }[(kind, privilege)]
+    )
+
+    run = _verify(stand, root)
+
+    assert run.changed() == {
+        "dwh.access": ("block", "access.role_writable"),
+        "dwh.cost": ("review", "cost.not_measured"),
+    }
+    assert run.access["role"]["evidence"] == (
+        f"granted {privilege} on {child}, a descendant of dm.sales_daily"
+    )
     assert run.verdict == "block"
 
 

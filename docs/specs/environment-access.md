@@ -45,8 +45,10 @@ families built on older PostgreSQL, every direct or indirect member may `SET ROL
 what `pg_has_role(…, 'MEMBER')` answers. The PostgreSQL 9.4.26 kernel, the kernel of Greenplum 6
 and Greengage 6 (live, vanilla build, throwaway cluster, 2026-10-03): a `NOINHERIT` member of a
 group holding `INSERT` was refused its own `INSERT`, `SET ROLE` to the group followed by the
-same `INSERT` raised no error, and the reachability question named the group. No Greenplum or
-Greengage stand was run.
+same `INSERT` raised no error, and the reachability question named the group. Greengage 6.32.0
+and 7.5.1 (live, ADR 0013, E5, `tests/test_decision_live_greengage.py`): a `NOINHERIT` gate role
+granted a role that holds `INSERT` on the mart is `access.role_writable` (block), and the evidence
+names the `INSERT` through `SET ROLE` to that role.
 
 The current role need not be able to log in. PostgreSQL 16.15 (live, throwaway cluster,
 2026-10-03): a session whose role default (`ALTER ROLE … SET role`) parks it on a `NOLOGIN`
@@ -113,8 +115,10 @@ none, and a `BYPASSRLS` role read both rows in all three cases. On a mart whose 
 was never enabled, a permissive policy admitting one of the two rows filtered none of the
 reader, the owner and the `BYPASSRLS` role: each read both. `CREATE POLICY` on a view and
 `ALTER TABLE … ENABLE ROW LEVEL SECURITY` on a view were refused (`42809`). On the 9.4.26
-kernel, which has no row security, every one of those sessions read both rows. No Greenplum
-or Greengage stand was run.
+kernel, which has no row security, every one of those sessions read both rows. These ownership
+and row-security sessions were not repeated on a Greenplum or Greengage cluster; what E5 ran on
+Greengage 6.32.0 and 7.5.1 is the write reach of the requirements on materialized views,
+descendants and `SET ROLE` below.
 
 The collector of 788e184 and this one were run over the same 21 sessions on each kernel. The
 collector of 788e184 answered `read_only` true for every one. This one answers false for the
@@ -140,9 +144,24 @@ reads further columns or meets other row policies is not asked; role-administrat
 (`CREATEROLE`, `ADMIN OPTION`, on ClickHouse `ROLE ADMIN`), with which a role can change
 memberships, are not asked about; and the ClickHouse `readonly=1/2` rule rests on the pinned
 24.8.14.39 behaviour above, and a version that applies a role's settings on a role switch was
-not checked. Ownership checks cover only the in-scope mart and its schema; they do not
-ask about ownership, DML grants or row security of a view mart's base tables, a mart's
-partitions or its inheritance children; of a foreign-table mart (since verifier 136), what its
+not checked. Ownership checks cover the in-scope mart and its schema and, since verifier 140,
+its partitions and inheritance children and theirs (the descendants requirement below); they do
+not ask about ownership, DML grants or row security of a view mart's base tables, nor about the
+row security of a mart's descendants. Two other ways to the mart's rows are not asked about
+either: a write grant on an ancestor of a mart that is itself a partition or an inheritance
+child, and a write grant on an automatically updatable view over the mart — PostgreSQL's
+documentation has an `UPDATE` or `DELETE` of a parent reach its children's rows under the
+parent's privileges, and an updatable view write its base relation under the view owner's;
+neither was probed live. A fork is told from vanilla PostgreSQL only by the product field of
+its `version()` banner (environment-readings, the fork's plan requirement): a fork whose field
+names neither Greenplum nor Greengage — Apache Cloudberry's, say — is read as vanilla, its
+materialized views exempt and its plans read as vanilla's. The catalog questions E5 added name
+every catalog relation and function through `pg_catalog.`; the questions older than E5 do not,
+so a role whose `search_path` puts a schema of its own ahead of `pg_catalog` can answer them
+from relations it made. Operators (`=`, `IN`) are not qualified in any question, E5's
+included. Of the type casts, only `::pg_catalog.regclass` in the `ANALYZE` question is
+qualified; `::int` in the server question is not, nor are the casts of the questions older than
+E5. Such a role can put its own operators and casts in their place too (backlog, 2026-11-20). Of a foreign-table mart (since verifier 136), what its
 server applies on its own side — the grants and row security of the user it signs in as — is
 not observed either. The powers available by changing memberships
 are not asked about either. For a view mart the owner-bypass fact means only that the
@@ -468,14 +487,162 @@ be reported again as a column privilege. The question SHALL cover the whole mart
 columns the in-scope metrics read. The collector SHALL NOT attempt a write to find out.
 
 A materialized view is the one mart this does not hold for (since verifier 136, ADR 0012, D2 —
-[unanswered engine](unanswered-engine.md)): PostgreSQL refuses each `INSERT`, `UPDATE`,
-`DELETE` and `TRUNCATE` of it whatever is granted (`42809`), so for the current role and for
-each role `SET ROLE` reaches its table-level write answers SHALL NOT be counted, and neither
-SHALL its column grants: the current role's columns SHALL NOT be asked, and a reached role's
-column answer, which comes in the same question, SHALL NOT be counted. What changes such a view
-is `REFRESH`: its ownership SHALL be weighed as for any mart, and so SHALL `MAINTAIN` on it,
-which PostgreSQL 17 added and which lets its holder refresh a view it does not own; the
-question SHALL answer false below 17, where the word is refused.
+[unanswered engine](unanswered-engine.md)), and only on a server known to refuse its writes:
+PostgreSQL refuses each `INSERT`, `UPDATE`, `DELETE` and `TRUNCATE` of it whatever is granted
+(`42809`), so for the current role and for each role `SET ROLE` reaches its table-level write
+answers SHALL NOT be counted, and neither SHALL its column grants: the current role's columns
+SHALL NOT be asked, and a reached role's column answer, which comes in the same question, SHALL
+NOT be counted. What changes such a view is `REFRESH`: its ownership SHALL be weighed as for any
+mart, and so SHALL `MAINTAIN` on it, which PostgreSQL 17 added and which lets its holder refresh
+a view it does not own; the question SHALL answer false below 17, where the word is refused.
+
+Since verifier 140 (ADR 0013, E5) that exemption SHALL hold only where `version()` reads as vanilla
+PostgreSQL, or as a Greenplum or Greengage fork whose `server_version_num` is at least `120000`
+(how the banner is read, and when it counts as unanswered, is the fork's plan requirement of
+environment-readings).
+Greengage 6.32.0, on the PostgreSQL 9.4.26 kernel, takes `INSERT`, `UPDATE` and `DELETE` of a
+materialized view a role was granted them on, and the rows land in the view; Greengage 7.5.1, on
+the 12.22 kernel, refuses them (`42809`) as PostgreSQL 16 does (both live). On a fork below
+`120000`, and when the `version()` question is refused, returns no row or an answer that does
+not read (a banner that does not parse, a major that is not the kernel's, a kernel number that
+is not an integer), a materialized view's write grants SHALL be counted as a table's, its column
+grants included, for the current role and for each role `SET ROLE` reaches; the evidence SHALL
+add that the mart is a materialized view whose write grants count as a table's, and why: the
+fork's name and kernel, or that `version()` went unanswered. On a fork below `120000` the
+counted grants SHALL be `INSERT`, `UPDATE`, `DELETE` and the column grants, not `TRUNCATE`:
+Greengage 6.32.0 refused a `TRUNCATE` of a materialized view the role was granted it on
+(`42809`, live). When `version()` went unanswered, `TRUNCATE` SHALL be counted too: which server
+it is, and so whether it refuses the `TRUNCATE`, is not known. A clean role's
+evidence SHALL say the same of each such view. On a fork below `120000` the clean evidence
+SHALL NOT deny a `TRUNCATE` grant it did not count: it SHALL say there is no `INSERT`, `UPDATE`
+or `DELETE` privilege on a materialized view, and name each such view as one whose `TRUNCATE`
+grant was not counted, because a kernel before 12 refuses that `TRUNCATE` (Greengage 6.32.0,
+`42809`, live). The clean evidence of vanilla PostgreSQL, of a fork from `120000`, of an older
+fork whose in-scope marts hold no materialized view, and of an unanswered server is unchanged.
+The `version()` question SHALL be asked at most
+once per run, and only when an in-scope mart is a materialized view or there is a plan.
+
+### Scenario: write grants on a Greengage 6 materialized view block
+
+- **GIVEN** a nonsuperuser holding `INSERT`, `UPDATE` and `DELETE` on the materialized view
+  `dm.sales_daily`, on a server whose `version()` names Greengage 6.32.0 with
+  `server_version_num` 90426
+- **WHEN** the environment is collected and access is graded
+- **THEN** `read_only` is false, the evidence names each grant on `dm.sales_daily` and says it is
+  a materialized view whose write grants count as a table's on the 9.4 kernel, and
+  `access.role_writable` is a block
+
+### Scenario: a TRUNCATE grant alone on a Greengage 6 materialized view writes nothing
+
+- **GIVEN** a role holding only `SELECT` and `TRUNCATE` on the materialized view `dm.sales_daily`,
+  or reaching through `SET ROLE` a role that holds only those, on Greengage 6.32.0
+- **WHEN** the environment is collected
+- **THEN** `read_only` is true and the evidence says the view's write grants count as a table's
+  and that its `TRUNCATE` grant was not counted; it does not say the role holds no `TRUNCATE`
+  privilege on the view
+
+### Scenario: a clean Greengage 6 materialized view does not deny TRUNCATE
+
+- **GIVEN** a role, or a role `SET ROLE` reaches, holding only `SELECT` and `TRUNCATE` on the
+  materialized view `dm.sales_daily` on Greengage 6.32.0
+- **WHEN** the environment is collected
+- **THEN** the evidence reads `no INSERT, UPDATE, DELETE or TRUNCATE privilege on any in-scope
+  mart but a materialized view, no INSERT, UPDATE or DELETE privilege on a materialized view
+  and no INSERT or UPDATE privilege on any of their columns`, then the reach clause, then
+  `dm.sales_daily is a materialized view, whose TRUNCATE grant was not counted: a kernel before
+  12 refuses a TRUNCATE of a materialized view (Greengage 6.32.0, `42809`, live)`; a mart that
+  is a table on the same server keeps the clean evidence it had
+
+### Scenario: the same grants on Greengage 7 or vanilla PostgreSQL stay exempt
+
+- **GIVEN** the same grants on a server whose `version()` names Greengage 7.5.1 with
+  `server_version_num` 120022, or vanilla PostgreSQL of any version
+- **WHEN** the environment is collected
+- **THEN** the grants are not counted and the role is read-only, as since verifier 136
+
+### Scenario: an unanswered version exempts nothing
+
+- **GIVEN** the same grants, while the `version()` question is refused, returns no row, or
+  returns a `server_version_num` that is not an integer
+- **WHEN** the environment is collected
+- **THEN** the grants are counted, `TRUNCATE` included, and the evidence says `version()` went
+  unanswered
+
+## Requirement: a write privilege on a descendant of an in-scope mart makes the role writable
+
+Since verifier 140 (ADR 0013, E5), for every in-scope mart the PostgreSQL-family collector SHALL
+ask, once per distinct mart, which relations inherit from it at any depth through `pg_inherits`
+— a declarative or legacy partition, a subpartition, an `INHERITS` child — and, for each, whether
+the role holds table-level `INSERT`, `UPDATE`, `DELETE` or `TRUNCATE`, column-level `INSERT` or
+`UPDATE` through `has_any_column_privilege`, or owns it or its schema. The question SHALL be one
+`SELECT` whose descendant set is a `WITH RECURSIVE` subquery over `pg_inherits` joined by
+`UNION`, not `UNION ALL`, so that a relation reached by two paths (an `INHERITS` child of two
+parents below the mart) is asked once; an answer that still repeats an oid SHALL be read once.
+Every catalog relation and function the question names, and those of the reached-roles question,
+SHALL be named through `pg_catalog.`. A row written
+into a descendant is a row of the mart: an `INSERT` into a partition raised the mart's
+`count(*)` by one (PostgreSQL 16, Greengage 6.32.0 and 7.5.1, live), as did one into an
+`INHERITS` child, and a `DELETE` from a partition lowered it (PostgreSQL 16, live). Any such privilege SHALL make
+`RoleFacts.read_only` false; the evidence SHALL name the privilege and the descendant as
+`<name>, a descendant of <mart>` — the same words for a partition and a child — naming at most
+three descendants per privilege and counting the rest. A name SHALL be printed as
+`<schema>.<relation>`, each part double-quoted, with an inner `"` doubled, unless it matches
+`[a-z_][a-z0-9_$]*`, so that `"a.b".c` and `a."b.c"` do not read alike. An oid SHALL be read only
+as an integer, or a string of ASCII digits, from 1 to 4294967295; any other oid leaves the row's
+privileges unreported. The same privileges of each role `SET
+ROLE` reaches SHALL be asked of the descendants found, in one question per mart, with evidence
+naming the role. No materialized-view exemption SHALL apply to a descendant. A refused
+descendants question, a refused reached-roles question, a row without a name, and a missing or
+NULL answer SHALL leave read-only access unestablished. As for the mart's own grants, a write
+found SHALL keep its positive evidence: when some descendant's write is granted, the evidence
+SHALL name the writes found, and what went unreported SHALL be named only when no write was
+found. A clean role's evidence SHALL count the distinct descendants it covered, a descendant of
+two in-scope marts once.
+
+### Scenario: a write grant on a partition blocks
+
+- **GIVEN** a role holding only `SELECT` on the partitioned mart `dm.sales_daily` and `INSERT` on
+  its partition `dm.sales_daily_m09`
+- **WHEN** the environment is collected and access is graded
+- **THEN** `read_only` is false, the evidence is `granted INSERT on dm.sales_daily_m09, a
+  descendant of dm.sales_daily`, and `access.role_writable` is a block
+
+### Scenario: an INHERITS child reads the same
+
+- **GIVEN** the same grant on an `INHERITS` child of `dm.sales_daily`
+- **WHEN** the environment is collected and access is graded
+- **THEN** the evidence reads exactly as for a partition, and `access.role_writable` is a block
+
+### Scenario: a descendant reachable through SET ROLE blocks
+
+- **GIVEN** a role that may `SET ROLE` to a role holding `INSERT` on a descendant of the mart
+- **WHEN** the environment is collected and access is graded
+- **THEN** the evidence names the `INSERT`, the descendant and `SET ROLE` to that role, and
+  `access.role_writable` is a block
+
+### Scenario: an unanswered descendants question blocks
+
+- **GIVEN** a role holding only `SELECT`, while the descendants question is refused
+- **WHEN** the environment is collected
+- **THEN** `read_only` is false and the evidence names the unreported write privileges on the
+  descendants of the mart
+
+### Scenario: a mart without descendants stays read-only (false-reject control)
+
+- **GIVEN** a role holding only `SELECT` on a mart no relation inherits from, or on a
+  partitioned mart whose partitions it holds only `SELECT` on
+- **WHEN** the environment is collected
+- **THEN** `read_only` is true, and for the partitioned mart the evidence counts its descendants
+
+### Scenario: a descendant reached twice is one descendant
+
+- **GIVEN** an `INHERITS` child reached through two parents below one mart, or a relation that
+  inherits from two in-scope marts
+- **WHEN** the environment is collected
+- **THEN** a write on the child below one mart is named once; a write on the relation below two
+  marts is named once for each mart (`a descendant of dm.sales_daily; … a descendant of
+  dm.sales_weekly`), for the current role and for a role `SET ROLE` reaches alike; and a clean
+  role's evidence counts either once
 
 ### Scenario: a column-only UPDATE grant blocks
 
@@ -1043,7 +1210,9 @@ grants it `INSERT`, `UPDATE`, `DELETE` or `TRUNCATE`, that no column of those ma
 or that `SET ROLE` reaches no other role. Where in-scope marts are materialized views, whose write
 grants are not counted, it SHALL say so of the marts (`… on any in-scope mart but a materialized
 view, no MAINTAIN privilege on a materialized view …`) and name each such view (since verifier
-136).
+136). Where the in-scope marts have descendants, it SHALL count them with the marts (`… on any
+in-scope mart or any of their N descendants …`), and a materialized view whose write grants were
+counted as a table's SHALL be named with the reason (since verifier 140).
 
 ### Scenario: the read-only evidence mentions the column privileges
 

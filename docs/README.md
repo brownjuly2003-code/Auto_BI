@@ -53,7 +53,8 @@ baseline. DecisionOps запускается из checkout как `autobi-agent`
 | [Записи ревью и проверок](reviews/) | Ревью, проверки и pilot-записи отдельных срезов `DECISIONOPS_*` | archive |
 
 Директории `docs/pilot/` содержат tracked входы и evidence репетиции, включая
-[chart-impact overlay 2026-09-12](pilot/2026-09-12-owner-review-chart-impact/README.md).
+[chart-impact overlay 2026-09-12](pilot/2026-09-12-owner-review-chart-impact/README.md) и
+[живые кластеры Greengage 6.32.0 и 7.5.1, E5 2026-11-20](pilot/2026-11-20-e5-greengage/README.md).
 Каталог
 `.pilot-work/` в корне хранит локальные технические прогоны и не является частью
 публичного doc graph.

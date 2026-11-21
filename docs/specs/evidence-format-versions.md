@@ -16,6 +16,34 @@ CHANGELOG names 1 → 2 and the transitions from verifier 7 → 8 and check 5 �
 Part of the idempotency key: a different verifier can derive a different verdict or
 evidence artifact from the same inputs, so its bundles must not be reused (§7.6).
 
+### Verifier 140
+
+the write grants on a mart's descendants, and what a Greengage fork's materialized view and plan are
+(ADR 0013, E5). On every PostgreSQL kernel a table that inherits from a mart, at any depth (a
+partition or an `INHERITS` child), is asked about too: a role that holds INSERT, UPDATE, DELETE or
+TRUNCATE on it, INSERT or UPDATE on one of its columns, owns it, or reaches any of these through SET
+ROLE can change the mart's rows, and is `access.role_writable` (block) with the descendant named,
+where verifier 139 asked of the mart only; no materialized-view exemption applies to a descendant.
+The server's `version()` banner is asked once per run, when there is a plan or a materialized view,
+and read whole: a fork is a banner whose product field names Greenplum or Greengage Database, an
+MSVC build's banner (`PostgreSQL 13.2, compiled by Visual C++ build 1914, 64-bit`) is vanilla, and a
+banner whose major is not its kernel number's reads as unanswered. On a fork older than the
+PostgreSQL 12 kernel (Greengage 6.32.0) a materialized view takes INSERT, UPDATE and DELETE (not
+TRUNCATE), so those write grants count as a table's, and so do all four when `version()` goes
+unanswered; verifier 139 exempted them on every kernel. On such a fork a clean role's evidence names
+each materialized view as one whose TRUNCATE grant was not counted, rather than deny the grant. A
+fork on the 12 kernel or newer (Greengage 7.5.1) plans a scan's rows per segment: its estimate is
+not read, so a product declaring `max_scanned_rows` is `cost.not_estimated` (review), where verifier
+139 read one segment's share as the table's. An older fork's estimate is read from `EXPLAIN
+(VERBOSE, FORMAT JSON)`, but not when the plan has an External or Foreign Scan, a scan naming no
+relation, a relation's scan repeated on the inner side of a Nested Loop, in a SubPlan or on the
+recursive side of a Recursive Union, or a Bitmap Heap Scan, nor when a scanned relation or a leaf
+below it has no ANALYZE row in `pg_stat_last_operation`, or that catalog is refused. The questions
+verifier 140 added, and the ownership fragment every PostgreSQL privilege question shares, name
+their catalogs through `pg_catalog.`; the descendants are walked with UNION and counted once each.
+Vanilla PostgreSQL is read as before. Check grading is unchanged and CHECK_VERSION stays 86; the
+questions asked, the readings and their evidence change, so prior bundles must not be reused.
+
 ### Verifier 139
 
 parser failures on malformed SQL are SQLGuardError refusals, including TokenError,

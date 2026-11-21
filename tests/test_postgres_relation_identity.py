@@ -66,6 +66,8 @@ class RelationCatalog:
         self.asked.append(sql)
         if self.refused and self.refused in sql:
             raise KernelError("permission denied", "42501")
+        if "pg_inherits" in sql:
+            return []  # the mart has no partition or inheritance child
         if "current_user AS name" in sql:
             if self.old and "rolbypassrls" in sql:
                 raise KernelError('column "rolbypassrls" does not exist', "42703")
@@ -348,7 +350,7 @@ class PartCatalog(Catalog):
                 for name in ("date", "secret")
             ]
         rows = super().__call__(sql)
-        if "has_table_privilege(" in sql:
+        if "has_table_privilege(" in sql and "pg_inherits" not in sql:
             owner = self.entries[pair][0]
             rows[0].update(owner_name=owner, owns_mart=owner == "gate")
         return rows

@@ -69,9 +69,14 @@ comparison is between two spellings of one thing rather than between two convent
 **Layout is reported only where it was verified.** ClickHouse answers engine, sorting key and
 partition key from `system.tables`, and the stand confirmed the shapes (`MergeTree`,
 `date, store_id`, `toYYYYMM(date)`). Greenplum keeps its distribution policy and partition
-levels in catalogs no PostgreSQL stand has (`gp_distribution_policy`, `pg_partition`), and no
-Greengage stand has been available to pin their columns — so the Postgres path leaves those
-facts unreported, and `check_physical` compares nothing rather than guessing at a mismatch.
+levels in catalogs no PostgreSQL stand has (`gp_distribution_policy`, `pg_partition`), and the
+two releases do not keep them alike: on Greengage 6.32.0 a read-only role reads the views
+`pg_partitions` and `pg_partition_rule`, and Greengage 7.5.1 has neither (both live, ADR 0013,
+E5). The gate asks neither release for them, so the Postgres path leaves those facts unreported,
+and `check_physical` compares nothing rather than guessing at a mismatch. What it does ask on
+every kernel is `pg_inherits`: a partition or an `INHERITS` child of a mart, at any depth, is a
+table whose write grants are weighed as the mart's (both releases answer it to the gate role,
+live).
 
 The security half asks what this role may reach, and here the two engines disagree about
 almost every mechanism. All of it was established on the same stands, none of it by reading
@@ -124,6 +129,34 @@ for `WHERE store_id = 1`) and no scan node at all for a mart row security has em
 of those becomes a number; each becomes a sentence saying why there is none. Byte/time
 ceilings use the optional `run_cost` port only after role, readability, row-security and
 dialect checks; its exact SELECT mechanics and safety cap live in `runtime_probe.py`.
+
+**A fork's plan is read by its release.** `pg_catalog.version()` is asked once per run, when
+there is a plan or a materialized view, and read whole: a fork is a server whose product field —
+the parenthesis right after the kernel's version — names Greenplum or Greengage, and a banner
+that does not parse, or whose major is not that of `server_version_num`, counts as unanswered.
+Vanilla PostgreSQL is read as before. Greengage 7.5.1 (the 12 kernel) plans the rows a scan
+reads per segment — 46 of the mart's 91, live — and the gate does not scale them back, so a fork
+on the 12 kernel or newer gets no reading. Greengage 6.32.0 (the 9.4 kernel) plans the whole
+table and is read, through `EXPLAIN (VERBOSE, FORMAT JSON)`, whose scan nodes carry the schema,
+except where its number is not a statistic or not a sum of table reads: an external table plans
+at 1000000 rows whatever it holds (`External Scan`; 7.5.1 calls it a `Foreign Scan`), a table
+`pg_stat_last_operation` holds no `ANALYZE` for — the scanned relation or a leaf below it — is
+estimated by default (1 row under ORCA), and a scan that names no relation, runs once per outer
+row or rechecks a bitmap does not count what is read. The first two are live on 6.32.0; such a
+plan, an unanswered `version()` and a refused `pg_stat_last_operation` each become a sentence,
+not a number.
+
+**Writes reach a mart through its descendants, and a fork's materialized view takes them.**
+A partition or an `INHERITS` child of a mart, at any depth, holds the mart's rows: an INSERT
+into it is a row of the mart (PostgreSQL 16, Greengage 6.32.0 and 7.5.1, live), so its write
+grants, column write grants and ownership — the role's own and those `SET ROLE` reaches — are
+weighed as the mart's, and the evidence names the descendant. A materialized view refuses
+INSERT, UPDATE and DELETE (`42809`) on PostgreSQL 16 and Greengage 7.5.1, and takes them on
+Greengage 6.32.0 (live): its write grants are not counted only on vanilla PostgreSQL or a fork
+on the 12 kernel or newer, and are counted as a table's — but `TRUNCATE`, which 6.32.0 refused
+(`42809`, live) — on an older fork, and every one of them when `version()` goes unanswered.
+Every catalog question these rules added names its catalogs and functions through
+`pg_catalog.`, so a schema the role puts first in `search_path` cannot stand in for them.
 
 **A refusal is an answer.** Asking about access is exactly where a read-only role runs out of
 privilege, and an exception there would turn a fact about the environment into a crashed run.
@@ -302,10 +335,13 @@ def collect(
     dialect = sqlglot_dialect(engine)
     postgres = dialect == sqlglot_dialect(GREENPLUM)
     server_version_num: int | None = None
+    server = _PgServerQuestion(run_query)
     if postgres:
         identity, server_version_num = _pg_identity(run_query)
         row_security = server_version_num is None
-        role = _postgres_role(run_query, questions, identity, row_security=row_security)
+        role = _postgres_role(
+            run_query, questions, identity, row_security=row_security, server=server
+        )
         tables = [
             _postgres_table(run_query, item, row_security=row_security) for item in questions.tables
         ]
@@ -322,6 +358,7 @@ def collect(
             postgres=postgres,
             drift=_plan_drift(item, questions, tables, engine=engine),
             unfit=unfit,
+            server=server,
         )
         for item in questions.plans
         if item.sql
@@ -505,6 +542,7 @@ def _estimate(
     postgres: bool,
     drift: dict[str, str | None],
     unfit: dict[tuple[str, str], str],
+    server: _PgServerQuestion,
 ) -> PlanFacts:
     """What this engine says the metric's reference query will read.
 
@@ -520,7 +558,7 @@ def _estimate(
             ),
         )
     reading = (
-        _postgres_estimate(run_query, question.sql, dialect, drift)
+        _postgres_estimate(run_query, question.sql, dialect, drift, server())
         if postgres
         else _clickhouse_estimate(run_query, question.sql, dialect, drift)
     )
@@ -569,7 +607,11 @@ def _clickhouse_estimate(
 
 
 def _postgres_estimate(
-    run_query: RunQuery, sql: str, dialect: str, drift: dict[str, str | None]
+    run_query: RunQuery,
+    sql: str,
+    dialect: str,
+    drift: dict[str, str | None],
+    server: _PgServer | None,
 ) -> dict[str, Any]:
     """`EXPLAIN (FORMAT JSON)` — the scan nodes, never the root.
 
@@ -578,9 +620,22 @@ def _postgres_estimate(
     refused rather than reported: a scan carrying a `Filter` (its rows are counted after the
     filter — 600 became 30 on the stand), and a plan with no relation scan at all, which is
     what row security emptying a mart looks like (`One-Time Filter: "false"`).
+
+    A Greenplum/Greengage fork plans as an MPP database, and its scan estimates are read only
+    where they were seen to count the table. On a kernel from 12 a scan node counts one
+    segment's rows, and none is read; a server that did not say what it is gets its plan asked
+    and no reading either — both said before a `Filter` or an empty plan is. On an older kernel
+    the plan is asked with `VERBOSE`, which names each scanned relation's schema, and read only
+    when its shape is a sum of table reads (`_pg_fork_plan_shape`) and every relation it reads
+    was analysed (`_pg_fork_scans_unanalysed`). A vanilla kernel is asked and read as it always
+    was.
     """
+    older_fork = (
+        server is not None and server.fork is not None and server.version_num < _PG_KERNEL_12
+    )
+    question = "EXPLAIN (VERBOSE, FORMAT JSON)" if older_fork else "EXPLAIN (FORMAT JSON)"
     try:
-        rows = _ask(run_query, f"EXPLAIN (FORMAT JSON) {sql}")
+        rows = _ask(run_query, f"{question} {sql}")
     except Exception as error:  # re-raised unless the mart's own drift explains it
         return _unfit_plan(error, sql, dialect, drift, postgres=True)
     if rows is None:
@@ -588,6 +643,11 @@ def _postgres_estimate(
     plan = _plan_tree(rows)
     if plan is None:
         return {"evidence": "EXPLAIN returned no plan to read"}
+    unread = _pg_server_plan_unread(server)
+    if unread is None and older_fork and server is not None and server.fork is not None:
+        unread = _pg_fork_plan_shape(plan, server.fork)
+    if unread is not None:
+        return {"evidence": unread}
     scans = list(_scan_nodes(plan))
     filtered = [node for node in scans if "Filter" in node]
     if filtered:
@@ -605,12 +665,224 @@ def _postgres_estimate(
                 "row security plans as — so there is no reading of what it would read"
             )
         }
+    if older_fork and server is not None and server.fork is not None:
+        unread = _pg_fork_scans_unanalysed(run_query, scans, server.fork)
+        if unread is not None:
+            return {"evidence": unread}
     scanned = sum(int(node.get("Plan Rows") or 0) for node in scans)
     named = ", ".join(str(node.get("Relation Name")) for node in scans)
     return {
         "scanned_rows": scanned,
-        "evidence": f"EXPLAIN (FORMAT JSON): {scanned} row(s) estimated scanning {named}",
+        "evidence": f"{question}: {scanned} row(s) estimated scanning {named}",
     }
+
+
+#: Scans of rows the fork keeps no statistics for: a readable external table on Greengage
+#: 6.32.0 (`External Scan`, live) and a foreign table (`Foreign Scan`; Greengage 7.5.1 plans its
+#: external tables as these too, live).
+_PG_EXTERNAL_SCANS = frozenset({"External Scan", "Foreign Scan"})
+
+#: Scans that read no relation of their own — a subquery's, a CTE's or a literal list's rows,
+#: or an index whose table the `Bitmap Heap Scan` above it names — and so name none.
+_PG_UNNAMED_SCANS = frozenset(
+    {"Subquery Scan", "CTE Scan", "Values Scan", "WorkTable Scan", "Bitmap Index Scan"}
+)
+
+#: A bitmap heap scan's `Plan Rows` is what survives its recheck, not the candidates it reads
+#: (1 row out of 50 000 candidates is a plan PostgreSQL gives).
+_PG_BITMAP_HEAP_SCANS = frozenset({"Bitmap Heap Scan", "Dynamic Bitmap Heap Scan"})
+
+
+def _pg_server_plan_unread(server: _PgServer | None) -> str | None:
+    """Why no plan of this server is read at all; `None` on vanilla and a fork before 12.
+
+    * **Greengage 7.5.1** (12 kernel): a scan node counts the rows of one segment — `46` for a
+      table of 91 rows on two segments, under ORCA and the planner alike, the whole count only
+      at the `Gather Motion` above (live). The gate does not scale the count back.
+    * A server whose `version()` went unanswered may be either.
+    """
+    if server is None:
+        return (
+            "version() went unanswered, so whether this server's plan counts the rows a scan "
+            "reads or one segment's share of them is not known, and its estimate is not read"
+        )
+    if server.fork is not None and server.version_num >= _PG_KERNEL_12:
+        return (
+            f"{server.fork} plans the rows a scan reads per segment, not per table "
+            "(Greengage 7.5.1, live), and the gate does not scale them back, so its estimate "
+            "is not read"
+        )
+    return None
+
+
+def _plan_nodes(
+    node: dict[str, Any], repeated: str | None = None
+) -> Iterator[tuple[dict[str, Any], str | None]]:
+    """Every node of the plan, with where it runs more than once (`None` where it runs once).
+
+    The inner side of a `Nested Loop` is run again for each outer row, and so is a `SubPlan`;
+    the recursive side of a `Recursive Union` is run again for each round of the recursion.
+    Greengage 6.32.0 plans a recursive CTE with the planner under ORCA too, the non-recursive
+    side its `Outer` child and the recursive side its `Inner` (live). The second child of a
+    `Nested Loop` or a `Recursive Union` is its inner side when the plan does not say.
+    """
+    yield node, repeated
+    kind = str(node.get("Node Type") or "")
+    for index, child in enumerate(node.get("Plans") or ()):
+        if not isinstance(child, dict):
+            continue
+        relationship = child.get("Parent Relationship")
+        inner = relationship == "Inner" or (not relationship and index > 0)
+        where = repeated
+        if where is None and relationship == "SubPlan":
+            where = "in a SubPlan, once for each outer row"
+        elif where is None and kind == "Nested Loop" and inner:
+            where = "in the inner side of a Nested Loop, once for each outer row"
+        elif where is None and kind == "Recursive Union" and inner:
+            where = (
+                "in the recursive side of a Recursive Union, once for each round of the "
+                "recursion"
+            )
+        yield from _plan_nodes(child, where)
+
+
+def _pg_fork_plan_shape(plan: dict[str, Any], fork: str) -> str | None:
+    """Why the shape of an older fork's plan is not a sum of table reads; `None` where it is.
+
+    The whole tree is walked before any scan is picked out, so a scan the reading would skip
+    still refuses it:
+
+    * an `External Scan` or a `Foreign Scan`, named or not: Greengage 6.32.0 plans an external
+      table at 1000000 rows whatever it holds (live), a default rather than a statistic;
+    * a scan that names no relation, other than those that read none of their own: what it
+      reads is not known to the gate;
+    * a relation's scan on the inner side of a `Nested Loop` or inside a `SubPlan`: it is run
+      once per outer row, so its rows are read many times (600 outer rows over 2 inner ones
+      read 1800, while the scans' estimates sum to 602); and one on the recursive side of a
+      `Recursive Union`, run once per round of the recursion. A scan that names no relation
+      (the `WorkTable Scan` every recursive side holds, a `CTE Scan`) reads no table's rows;
+    * a `Bitmap Heap Scan`: its estimate is what survives the recheck.
+    """
+    nodes = list(_plan_nodes(plan))
+    kinds = [(node, str(node.get("Node Type") or ""), where) for node, where in nodes]
+    external = [node for node, kind, _ in kinds if kind in _PG_EXTERNAL_SCANS]
+    if external:
+        named = ", ".join(
+            str(node.get("Relation Name") or "a relation it does not name") for node in external
+        )
+        return (
+            f"the plan reads {named} through an external or foreign scan, whose row estimate "
+            f"{fork} does not take from statistics of its own, so it is not read"
+        )
+    unnamed = [
+        kind
+        for node, kind, _ in kinds
+        if kind.endswith("Scan") and not node.get("Relation Name") and kind not in _PG_UNNAMED_SCANS
+    ]
+    if unnamed:
+        return (
+            f"the plan has a {', '.join(dict.fromkeys(unnamed))} that names no relation, so what "
+            f"it reads is not known to the gate, and {fork}'s estimate is not read"
+        )
+    repeated = [
+        (_pg_scan_label(node, kind), where)
+        for node, kind, where in kinds
+        if where is not None and kind.endswith("Scan") and node.get("Relation Name")
+    ]
+    if repeated:
+        label, where = repeated[0]
+        return (
+            f"the plan runs its {label} {where}, so its row estimate is not what the query "
+            f"reads, and {fork}'s estimate is not read"
+        )
+    bitmap = [
+        _pg_scan_label(node, kind) for node, kind, _ in kinds if kind in _PG_BITMAP_HEAP_SCANS
+    ]
+    if bitmap:
+        return (
+            f"the plan reads through a {bitmap[0]}, whose row estimate counts the rows left "
+            f"after its recheck, not the rows it reads, so {fork}'s estimate is not read"
+        )
+    return None
+
+
+def _pg_scan_label(node: dict[str, Any], kind: str) -> str:
+    """`Index Scan of sales_daily`, or the bare node type of a scan that names no relation."""
+    relation = node.get("Relation Name")
+    return f"{kind} of {relation}" if relation else kind
+
+
+def _pg_fork_scans_unanalysed(
+    run_query: RunQuery, scans: list[dict[str, Any]], fork: str
+) -> str | None:
+    """Why an older fork's scan estimates are not a reading; `None` where they are.
+
+    **Greengage 6.32.0** (9.4 kernel): a scan node counts the table (`91`, live), but a table
+    never analysed is estimated by default — 1 row under ORCA, 23000 under the planner (live).
+    `pg_stat_last_operation` holds an `ANALYZE` row for every relation analysed, the automatic
+    statistics `gp_autostats_mode=on_no_stats` gathers included, and the row is readable to a
+    select-only role (live). So every scanned relation must have one, and so must every leaf
+    below it in `pg_inherits`: ORCA scans a partitioned table as one `Dynamic Seq Scan` that
+    names only its root, and a partition added since the root's `ANALYZE` has no statistics
+    of its own. `ANALYZE` of the root writes a row for the root and each leaf, an empty one
+    included, and none for a middle level of two-level legacy partitions (live), which holds
+    no rows of its own; a middle level the plan scans by name is a scanned relation.
+    """
+    pairs = list(dict.fromkeys((node.get("Schema"), node.get("Relation Name")) for node in scans))
+    unnamed = [str(relation) for schema, relation in pairs if not schema or not relation]
+    if unnamed:
+        return (
+            f"the plan did not name the schema of {', '.join(unnamed)}, so whether it was "
+            "analysed is not known, and the estimate is not read"
+        )
+    listed = ", ".join(
+        f"({_literal(str(schema))}, {_literal(str(name))})" for schema, name in pairs
+    )
+    answer = _ask(
+        run_query,
+        "SELECT n.nspname AS schema, c.relname AS relname, EXISTS (SELECT 1 FROM "
+        "pg_catalog.pg_inherits k WHERE k.inhparent = c.oid) AS parent, EXISTS (SELECT 1 FROM "
+        "pg_catalog.pg_stat_last_operation o WHERE o.classid = "
+        "'pg_catalog.pg_class'::pg_catalog.regclass AND o.objid = c.oid "
+        "AND o.staactionname = 'ANALYZE') AS analyzed "
+        "FROM (WITH RECURSIVE tree(oid) AS (SELECT c.oid FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        f"WHERE (n.nspname, c.relname) IN ({listed}) UNION SELECT i.inhrelid "
+        "FROM pg_catalog.pg_inherits i JOIN tree t ON i.inhparent = t.oid) SELECT oid FROM tree) d "
+        "JOIN pg_catalog.pg_class c ON c.oid = d.oid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ORDER BY n.nspname, c.relname",
+    )
+    if answer is None:
+        return (
+            "the engine refused pg_stat_last_operation, so whether the scanned relations were "
+            f"analysed is not known, and {fork}'s estimate is not read"
+        )
+    scanned = {(str(schema), str(name)) for schema, name in pairs}
+    analysed: set[tuple[str, str]] = set()
+    never: list[str] = []
+    for row in answer:
+        schema, name = row.get("schema"), row.get("relname")
+        key = (str(schema), str(name))
+        if _truthy(row.get("analyzed")):
+            analysed.add(key)
+        elif key not in scanned and not _truthy(row.get("parent")):
+            never.append(
+                _pg_shown(str(schema), str(name))
+                if schema and name
+                else "a relation whose name went unreported"
+            )
+    never = [
+        _pg_shown(str(schema), str(name))
+        for schema, name in pairs
+        if (str(schema), str(name)) not in analysed
+    ] + never
+    if never:
+        return (
+            f"pg_stat_last_operation holds no ANALYZE of {_first_few(list(dict.fromkeys(never)))}, "
+            f"and {fork} estimates a table it never analysed by default (1 row under ORCA, "
+            "live), so its estimate is not read"
+        )
+    return None
 
 
 def _plan_tree(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -1055,12 +1327,141 @@ def _pg_kernel_version(run_query: RunQuery) -> int | None:
     return version if 0 <= version < POSTGRES_ROW_SECURITY_VERSION else None
 
 
+#: `server_version_num` of PostgreSQL 12, the kernel of Greengage 7.
+_PG_KERNEL_12 = 120000
+
+#: `version()` read whole: the kernel's version (a tail such as `beta1` allowed), then the
+#: product field — the first parenthesis right after it, if any — then ` on `. Greenplum and
+#: Greengage write their name there: `PostgreSQL 9.4.26 (Greengage Database 6.32.0 build
+#: commit:544dae00…) on …` and `PostgreSQL 12.22 (Greengage Database 7.5.1 build
+#: commit:4c146673…) on …` (live). A vanilla package writes its own (`PostgreSQL 16.4 (Ubuntu
+#: 16.4-1.pgdg22.04+1) on …`, `(Homebrew)`), and what follows ` on ` — the platform and the
+#: compiler's path — names no product, so a fork is told by the product field alone.
+_PG_BANNER = re.compile(
+    r"PostgreSQL (?P<version>[0-9]+(?:\.[0-9]+)*)[^\s()]* (?:\((?P<product>[^()]*)\) )?on "
+)
+#: The second form: vanilla PostgreSQL built for Windows with MSVC (the builds before meson)
+#: writes no platform and no product field, the compiler right after the version and its tail —
+#: `PostgreSQL 13.2, compiled by Visual C++ build 1914, 64-bit`, `PostgreSQL 15beta1, compiled
+#: by …`. The tail is that of the first form less a comma; the build number and the word size
+#: are required, and what follows `-bit` is not read. No fork is built that way, so this form
+#: reads as vanilla, its major checked against `server_version_num` all the same.
+_PG_BANNER_MSVC = re.compile(
+    r"PostgreSQL (?P<version>[0-9]+(?:\.[0-9]+)*)[^\s(),]*, "
+    r"compiled by Visual C\+\+ build [0-9]+, (?:32|64)-bit"
+)
+_PG_FORK_PRODUCTS = ("Greenplum Database ", "Greengage Database ")
+
+
+class _PgServer(NamedTuple):
+    """Which server answered: a Greenplum/Greengage fork or a vanilla kernel, and the kernel."""
+
+    #: `Greengage Database 6.32.0` as `version()` names it; `None` on a vanilla kernel.
+    fork: str | None
+    version_num: int
+
+    @property
+    def kernel(self) -> str:
+        """`9.4` for 90426, `12` for 120022 — the kernel the way its major is written."""
+        first, second = divmod(self.version_num // 100, 100)
+        return str(first) if first >= 10 else f"{first}.{second}"
+
+
+class _PgServerQuestion:
+    """`version()` and `server_version_num`, asked at most once per run and only on demand.
+
+    Two rules depend on whether the server is a Greenplum/Greengage fork, and on which kernel:
+    the write grants of a materialized view mart, and the scan estimates of a plan. Neither
+    holds for every PostgreSQL-family server, and the question is asked only by a rule that
+    needs the answer, so a run that meets neither asks exactly what it asked before.
+    """
+
+    def __init__(self, run_query: RunQuery) -> None:
+        self._run_query = run_query
+        self._asked = False
+        self._answer: _PgServer | None = None
+
+    def __call__(self) -> _PgServer | None:
+        """The server, or `None` when the engine refused or left either half unanswered."""
+        if not self._asked:
+            self._asked = True
+            rows = _ask(self._run_query, _PG_SERVER_QUESTION)
+            self._answer = _pg_server(rows[0] if rows else {})
+        return self._answer
+
+
+#: Schema-qualified, as every catalog question E5 added: a `search_path` that puts a schema
+#: before `pg_catalog` would otherwise answer with whatever that schema calls `version`.
+_PG_SERVER_QUESTION = (
+    "SELECT pg_catalog.version() AS version, "
+    "pg_catalog.current_setting('server_version_num')::int AS kernel_num"
+)
+
+
+def _pg_server(row: dict[str, Any]) -> _PgServer | None:
+    """The server `version()` and `server_version_num` describe; `None` unless both agree.
+
+    A banner that reads neither as `PostgreSQL <version>[tail] [(<product>) ]on …` nor as
+    `PostgreSQL <version>[tail], compiled by Visual C++ build <n>, <32|64>-bit…`, and one whose
+    major is not that of `server_version_num` (`16` for 160004, `9.4` for 90426), is an answer
+    the gate cannot read, and counts as no answer.
+    """
+    text, number = row.get("version"), row.get("kernel_num")
+    if not isinstance(text, str):
+        return None
+    if isinstance(number, bool) or not isinstance(number, int) or number < 0:
+        return None
+    banner = _PG_BANNER.match(text) or _PG_BANNER_MSVC.match(text)
+    if banner is None:
+        return None
+    parts = [int(part) for part in banner["version"].split(".")]
+    major = (number // 10000,) if number >= 100000 else (number // 10000, number // 100 % 100)
+    if tuple(parts[: len(major)]) != major:
+        return None
+    product = banner.groupdict().get("product") or ""
+    if not product.startswith(_PG_FORK_PRODUCTS):
+        return _PgServer(fork=None, version_num=number)
+    return _PgServer(fork=product.split(" build", 1)[0].strip(), version_num=number)
+
+
+def _pg_matview_takes_no_writes(server: _PgServer | None) -> str | None:
+    """`None` where a materialized view is known to refuse every write; why not otherwise.
+
+    PostgreSQL refuses each `INSERT`, `UPDATE`, `DELETE` and `TRUNCATE` of a materialized view
+    (`42809`; 16, 17 and the 9.4.26 kernel, live), and so does Greengage 7.5.1 on its 12 kernel
+    (live). Greengage 6.32.0 on the 9.4 kernel does not: a role granted the three wrote the view
+    (`INSERT 0 1`, `UPDATE 92`, `DELETE 92`; only `TRUNCATE` was refused, live). So the grants of
+    a fork on a kernel before 12 count as a table's, and so do those of a server that did not
+    say what it is.
+    """
+    if server is None:
+        return "version() went unanswered, so this server is not known to refuse its writes"
+    if server.fork is None or server.version_num >= _PG_KERNEL_12:
+        return None
+    return (
+        f"{server.fork} runs on the PostgreSQL {server.kernel} kernel, where a materialized "
+        "view takes INSERT, UPDATE and DELETE (Greengage 6.32.0, live)"
+    )
+
+
+def _pg_matview_writes(server: _PgServer | None) -> tuple[str, ...]:
+    """The table-level grants that write a materialized view whose grants count at all.
+
+    Greengage 6.32.0 refused `TRUNCATE` of one (`42809`, live) while it took the other three, so
+    on a fork it is not counted; a server that did not say what it is gets every one counted.
+    """
+    if server is None:
+        return _PG_WRITE_PRIVILEGES
+    return tuple(privilege for privilege in _PG_WRITE_PRIVILEGES if privilege != "TRUNCATE")
+
+
 def _postgres_role(
     run_query: RunQuery,
     questions: EnvironmentQuestions,
     rows: list[dict[str, Any]] | None,
     *,
     row_security: bool,
+    server: _PgServerQuestion,
 ) -> RoleFacts:
     """A superuser bypasses privileges, so it is writable however the grants read.
 
@@ -1122,6 +1523,8 @@ def _postgres_role(
     unreported: list[str] = []
     ownership_answers: list[tuple[dict[str, Any], str, str]] = []
     matviews: list[str] = []
+    counted: dict[str, str] = {}  # a materialized view whose write grants count -> why
+    untruncated: list[str] = []  # a counted one whose TRUNCATE grant is not
     for question in questions.tables:
         privileges = ", ".join(
             f"has_table_privilege({_pg_relation_literal(question.table)}, "
@@ -1138,18 +1541,25 @@ def _postgres_role(
         )
         table_grants = granted[0] if granted else {}
         ownership_answers.append((table_grants, question.table, f"current role {name}"))
+        writes: tuple[str, ...] = _PG_WRITE_PRIVILEGES
         if _pg_matview(table_grants):
             # A materialized view takes no INSERT, UPDATE, DELETE or TRUNCATE whatever is
             # granted (`42809`, PostgreSQL 16 and the 9.4.26 kernel, live): REFRESH changes it,
             # which takes its ownership — weighed as for any mart — or, from PostgreSQL 17,
-            # `MAINTAIN` (ADR 0012, D2).
-            matviews.append(question.table)
+            # `MAINTAIN` (ADR 0012, D2). Not on a fork before the 12 kernel, which writes it.
             _pg_maintain_evidence(table_grants, question.table, None, writable, unreported)
-            continue
-        missing_table = [p for p in _PG_WRITE_PRIVILEGES if table_grants.get(p.lower()) is None]
+            why = _pg_matview_takes_no_writes(server())
+            if why is None:
+                matviews.append(question.table)
+                continue
+            counted.setdefault(question.table, why)
+            writes = _pg_matview_writes(server())
+            if "TRUNCATE" not in writes:
+                untruncated.append(question.table)
+        missing_table = [p for p in writes if table_grants.get(p.lower()) is None]
         if missing_table:
             unreported.append(f"table {'/'.join(missing_table)} privileges on {question.table}")
-        for privilege in _PG_WRITE_PRIVILEGES:
+        for privilege in writes:
             if _truthy(table_grants.get(privilege.lower())):
                 writable.append(f"{privilege} on {question.table}")
         column_privileges = ", ".join(
@@ -1171,25 +1581,239 @@ def _postgres_role(
                 column_grants.get(f"column_{privilege.lower()}")
             ):
                 writable.append(f"{privilege} on columns of {question.table}")
+    # A write to a partition or an inheritance child is a write to the mart: its rows are the
+    # mart's rows (Greengage 6.32.0 and 7.5.1, PostgreSQL 16.15, live — `count` of the mart went
+    # 91 → 92 after an INSERT into a partition the role held INSERT on and nothing else).
+    descendants = {
+        mart: _pg_descendant_privileges(
+            run_query, mart, f"current role {name}", writable, unreported
+        )
+        for mart in dict.fromkeys(question.table for question in questions.tables)
+    }
     reach_clause = _pg_set_role_write_privileges(
-        run_query, questions, writable, unreported, ownership_answers
+        run_query,
+        questions,
+        writable,
+        unreported,
+        ownership_answers,
+        server=server,
+        counted=counted,
+        descendants=descendants,
     )
     for answer, mart, holder in ownership_answers:
         _pg_ownership_evidence(answer, mart, holder, writable, unreported)
+    notes = "".join(
+        f"; {mart} is a materialized view whose write grants count as a table's: {why}"
+        for mart, why in counted.items()
+    )
+    # One relation can descend from two in-scope marts; it is counted once.
+    below = len({oid for found in descendants.values() if found for oid in found})
     return RoleFacts(
         name=name,
         read_only=not writable and not unreported,
         evidence=(
-            f"granted {'; '.join(writable)}"
+            f"granted {'; '.join(writable)}{notes}"
             if writable
             else (
-                f"unreported {'; '.join(unreported)}, so read-only access is not established"
+                f"unreported {'; '.join(unreported)}, so read-only access is not "
+                f"established{notes}"
                 if unreported
-                else _pg_read_only_evidence(reach_clause, list(dict.fromkeys(matviews)))
+                else _pg_read_only_evidence(
+                    reach_clause,
+                    list(dict.fromkeys(matviews)),
+                    below,
+                    untruncated=list(dict.fromkeys(untruncated)),
+                )
+                + notes
             )
         ),
         bypasses_row_security=bypasses,
     )
+
+
+#: Every relation below a mart in `pg_inherits`, at any depth: partitions of every level,
+#: legacy and declarative, and inheritance children. The recursion sits in a subquery, so the
+#: question starts with `SELECT` like every other; it was answered to a select-only role on
+#: Greengage 6.32.0 (two levels of legacy subpartitions) and Greengage 7.5.1 (live). `UNION`,
+#: not `UNION ALL`: a child of two parents below the mart is one relation, not two. Every
+#: catalog name is schema-qualified, so a `search_path` that puts a schema of the role's
+#: before `pg_catalog` cannot answer for the catalog with a relation of its own.
+_PG_DESCENDANTS = (
+    "SELECT c.oid AS oid, n.nspname AS schema, c.relname AS relname, {privileges} "
+    "FROM (WITH RECURSIVE tree(oid) AS (SELECT i.inhrelid FROM pg_catalog.pg_inherits i "
+    "WHERE i.inhparent = pg_catalog.to_regclass({mart}) UNION SELECT i.inhrelid "
+    "FROM pg_catalog.pg_inherits i JOIN tree t ON i.inhparent = t.oid) SELECT oid FROM tree) d "
+    "JOIN pg_catalog.pg_class c ON c.oid = d.oid "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace ORDER BY n.nspname, c.relname"
+)
+
+
+def _pg_write_columns(holder: str, relation: str) -> str:
+    """The write, column-write and ownership answers of `holder` on `relation` (both SQL)."""
+    table = ", ".join(
+        f"pg_catalog.has_table_privilege({holder}, {relation}, {_literal(privilege)}) AS "
+        f"{privilege.lower()}"
+        for privilege in _PG_WRITE_PRIVILEGES
+    )
+    columns = ", ".join(
+        f"pg_catalog.has_any_column_privilege({holder}, {relation}, {_literal(privilege)}) AS "
+        f"column_{privilege.lower()}"
+        for privilege in _PG_COLUMN_WRITE_PRIVILEGES
+    )
+    return f"{table}, {columns}, {_pg_ownership_sql(holder)}"
+
+
+def _pg_descendant_privileges(
+    run_query: RunQuery, mart: str, holder: str, writable: list[str], unreported: list[str]
+) -> dict[int, str] | None:
+    """The current role's write questions, asked of every descendant of `mart` in one question.
+
+    Returns the descendants by oid (`{}` for none), or `None` where the engine refused the
+    question, which then goes unreported: an unanswered question about the descendants does
+    not establish that the role cannot write the mart through one of them.
+    """
+    rows = _ask(
+        run_query,
+        _PG_DESCENDANTS.format(
+            mart=_pg_relation_literal(mart),
+            privileges=_pg_write_columns("current_user", "c.oid"),
+        ),
+    )
+    if rows is None:
+        unreported.append(f"write privileges on the descendants of {mart}")
+        return None
+    found: dict[int, str] = {}
+    answers: list[tuple[str, dict[str, Any]]] = []
+    for row in rows:
+        named = _pg_descendant_name(row)
+        if named is None:
+            unreported.append(f"the name of a descendant of {mart}")
+            continue
+        oid, relation = named
+        if oid in found:  # the same relation by a second path, from an answer that repeats it
+            continue
+        found[oid] = relation
+        answers.append((relation, row))
+    _pg_descendant_evidence(answers, mart, holder, "", writable, unreported)
+    return found
+
+
+def _pg_descendant_name(row: dict[str, Any]) -> tuple[int, str] | None:
+    """The oid and `schema.name` of one descendant row; `None` when either is missing."""
+    oid, schema, name = _pg_oid(row.get("oid")), row.get("schema"), row.get("relname")
+    if oid is None or not schema or not name:
+        return None
+    return oid, _pg_shown(str(schema), str(name))
+
+
+#: The largest value an `oid` holds: it is an unsigned 32-bit integer.
+_PG_OID_MAX = 4294967295
+_PG_PLAIN_NAME = re.compile(r"[a-z_][a-z0-9_$]*")
+
+
+def _pg_oid(value: object) -> int | None:
+    """An oid as the catalog answered it — an `int` or a string of ASCII digits — in range.
+
+    `"²".isdigit()` is true and `int("²")` raises, so digits are matched as ASCII; a `bool`,
+    zero and anything past 2**32 - 1 are not an oid either. Only the significant digits go
+    to `int()`, which raises on more than 4300: more than ten of them is past the range, and
+    none (a string of zeros, however long) is zero.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, str) and value.isascii() and value.isdigit():
+        significant = value.lstrip("0")
+        if not significant or len(significant) > len(str(_PG_OID_MAX)):
+            return None
+        number = int(significant)
+    else:
+        return None
+    return number if 1 <= number <= _PG_OID_MAX else None
+
+
+def _pg_shown(schema: str, name: str) -> str:
+    """`schema.name` for evidence, a part that is not a plain lower-case name double-quoted.
+
+    `"a.b".c` and `a."b.c"` are two relations, and unquoted both would read `a.b.c`.
+    """
+    return ".".join(
+        part if _PG_PLAIN_NAME.fullmatch(part) else '"' + part.replace('"', '""') + '"'
+        for part in (schema, name)
+    )
+
+
+def _pg_descendant_evidence(
+    answers: list[tuple[str, dict[str, Any]]],
+    mart: str,
+    holder: str,
+    through: str,
+    writable: list[str],
+    unreported: list[str],
+) -> None:
+    """Weigh the answers for descendants of `mart`, one phrase per privilege for all of them.
+
+    A partitioned mart may have hundreds of partitions, and a grant on the parent may cascade to
+    each, so the descendants a phrase concerns are counted and the first few named. `through`
+    is empty for the current role and `, through SET ROLE r` for a reached one.
+    """
+    granted: dict[str, list[str]] = {}
+    missing: dict[str, list[str]] = {}
+    for relation, row in answers:
+        table_granted: set[str] = set()
+        for privilege in _PG_WRITE_PRIVILEGES:
+            value = row.get(privilege.lower())
+            if value is None:
+                missing.setdefault(f"table {privilege} privilege", []).append(relation)
+            elif _truthy(value):
+                table_granted.add(privilege)
+                granted.setdefault(privilege, []).append(relation)
+        for privilege in _PG_COLUMN_WRITE_PRIVILEGES:
+            value = row.get(f"column_{privilege.lower()}")
+            if value is None:
+                missing.setdefault(f"column {privilege} privilege", []).append(relation)
+            elif _truthy(value) and privilege not in table_granted:
+                granted.setdefault(f"{privilege} on columns", []).append(relation)
+        for flag, owner_key, kind in (
+            ("owns_mart", "owner_name", "ownership"),
+            ("owns_schema", "schema_owner_name", "schema ownership"),
+        ):
+            answer, owner = row.get(flag), row.get(owner_key)
+            if answer is None or not owner:
+                missing.setdefault(kind, []).append(relation)
+            if _truthy(answer):
+                granted.setdefault(f"{kind} by {owner or 'unknown'}", []).append(relation)
+    for what, relations in granted.items():
+        named = _pg_descendants_named(relations, mart)
+        if what.startswith(("ownership", "schema ownership")):
+            kind, _, owner = what.partition(" by ")
+            writable.append(f"{kind} of {named}, by {owner}, held through {holder} (USAGE)")
+        elif what.endswith(" on columns"):
+            writable.append(f"{what.removesuffix(' on columns')} on columns of {named}{through}")
+        else:
+            writable.append(f"{what} on {named}{through}")
+    for what, relations in missing.items():
+        unreported.append(f"{what} of {holder} on {_pg_descendants_named(relations, mart)}")
+
+
+#: How many relations a phrase names before it counts the rest: a partitioned mart may have
+#: hundreds of partitions.
+_NAMED_RELATIONS = 3
+
+
+def _first_few(relations: list[str]) -> str:
+    """`dm.a, dm.b, dm.c and 4 more`."""
+    shown = relations[:_NAMED_RELATIONS]
+    rest = len(relations) - len(shown)
+    return ", ".join(shown) + (f" and {rest} more" if rest else "")
+
+
+def _pg_descendants_named(relations: list[str], mart: str) -> str:
+    """`dm.m09, a descendant of dm.sales` / `dm.m08, dm.m09 and 4 more, descendants of dm.sales`."""
+    if len(relations) == 1:
+        return f"{relations[0]}, a descendant of {mart}"
+    return f"{_first_few(relations)}, descendants of {mart}"
 
 
 def _pg_matview(answer: dict[str, Any]) -> bool:
@@ -1225,11 +1849,43 @@ def _pg_maintain_evidence(
         writable.append(f"MAINTAIN on {mart}{f' through SET ROLE {role}' if role else ''}")
 
 
-def _pg_read_only_evidence(reach_clause: str, matviews: list[str]) -> str:
-    """The clean evidence; the materialized views, whose write grants were not counted, named."""
+def _pg_read_only_evidence(
+    reach_clause: str,
+    matviews: list[str],
+    descendants: int = 0,
+    *,
+    untruncated: list[str] | None = None,
+) -> str:
+    """The clean evidence; the materialized views, whose write grants were not counted, named.
+
+    `descendants` counts the partitions and inheritance children of the marts, which were asked
+    the same questions; a run whose marts have none keeps the evidence it had before.
+    `untruncated` are the materialized views of a fork before the 12 kernel, whose other write
+    grants were counted and whose `TRUNCATE` was not: the evidence says so rather than deny a
+    `TRUNCATE` grant it did not weigh.
+    """
+    marts = (
+        f"any in-scope mart or any of their {descendants} "
+        f"{'descendant' if descendants == 1 else 'descendants'}"
+        if descendants
+        else "any in-scope mart"
+    )
+    if untruncated:
+        named = (
+            f"{untruncated[0]} is a materialized view, whose TRUNCATE grant was not counted"
+            if len(untruncated) == 1
+            else f"{', '.join(untruncated)} are materialized views, whose TRUNCATE grants were "
+            "not counted"
+        )
+        return (
+            f"no INSERT, UPDATE, DELETE or TRUNCATE privilege on {marts} but a materialized "
+            "view, no INSERT, UPDATE or DELETE privilege on a materialized view and no INSERT or "
+            f"UPDATE privilege on any of their columns{reach_clause}; {named}: a kernel before "
+            "12 refuses a TRUNCATE of a materialized view (Greengage 6.32.0, `42809`, live)"
+        )
     if not matviews:
         return (
-            "no INSERT, UPDATE, DELETE or TRUNCATE privilege on any in-scope mart "
+            f"no INSERT, UPDATE, DELETE or TRUNCATE privilege on {marts} "
             "and no INSERT or UPDATE privilege on any of their columns" + reach_clause
         )
     named = (
@@ -1240,7 +1896,7 @@ def _pg_read_only_evidence(reach_clause: str, matviews: list[str]) -> str:
         "DELETE or TRUNCATE whatever is granted on them"
     )
     return (
-        "no INSERT, UPDATE, DELETE or TRUNCATE privilege on any in-scope mart but a materialized "
+        f"no INSERT, UPDATE, DELETE or TRUNCATE privilege on {marts} but a materialized "
         "view, no MAINTAIN privilege on a materialized view and no INSERT or UPDATE privilege "
         f"on any of their columns{reach_clause}; {named}"
     )
@@ -1252,8 +1908,16 @@ def _pg_set_role_write_privileges(
     writable: list[str],
     unreported: list[str],
     ownership_answers: list[tuple[dict[str, Any], str, str]],
+    *,
+    server: _PgServerQuestion,
+    counted: dict[str, str],
+    descendants: dict[str, dict[int, str] | None],
 ) -> str:
     """Ask the roles `SET ROLE` reaches the same write questions, and report them.
+
+    The descendants of each mart the current role's question found are asked about too, in one
+    question per mart naming every reached role; a mart whose descendants went unanswered has
+    already gone unreported.
 
     The privilege functions above answer for `current_user` and what it inherits, so a
     role granted to a `NOINHERIT` member — or the session user parked behind a role
@@ -1313,24 +1977,26 @@ def _pg_set_role_write_privileges(
                 if answer_row is None:
                     unreported.append(f"write privileges of {role} on {mart}")
                     continue
+                writes: tuple[str, ...] = _PG_WRITE_PRIVILEGES
                 if _pg_matview(answer_row):
-                    # no grant but MAINTAIN writes a materialized view; ownership is asked
+                    # no grant but MAINTAIN writes a materialized view, unless the server is
+                    # a fork on a kernel before 12; ownership is asked
                     _pg_maintain_evidence(answer_row, mart, role, writable, unreported)
-                    continue
+                    why = _pg_matview_takes_no_writes(server())
+                    if why is None:
+                        continue
+                    counted.setdefault(mart, why)
+                    writes = _pg_matview_writes(server())
 
                 missing_table = [
-                    privilege
-                    for privilege in _PG_WRITE_PRIVILEGES
-                    if answer_row.get(privilege.lower()) is None
+                    privilege for privilege in writes if answer_row.get(privilege.lower()) is None
                 ]
                 if missing_table:
                     unreported.append(
                         f"table {'/'.join(missing_table)} privileges of {role} on {mart}"
                     )
                 granted_table = [
-                    privilege
-                    for privilege in _PG_WRITE_PRIVILEGES
-                    if _truthy(answer_row.get(privilege.lower()))
+                    privilege for privilege in writes if _truthy(answer_row.get(privilege.lower()))
                 ]
                 writable.extend(
                     f"{privilege} on {mart} through SET ROLE {role}" for privilege in granted_table
@@ -1353,16 +2019,69 @@ def _pg_set_role_write_privileges(
                     if privilege not in granted_table
                     and _truthy(answer_row.get(f"column_{privilege.lower()}"))
                 )
+        for mart, found in descendants.items():
+            if found:
+                _pg_reachable_descendant_privileges(
+                    run_query, mart, found, names, writable, unreported
+                )
     return f", for this role or any role SET ROLE reaches ({', '.join(names)})"
 
 
+def _pg_reachable_descendant_privileges(
+    run_query: RunQuery,
+    mart: str,
+    found: dict[int, str],
+    names: list[str],
+    writable: list[str],
+    unreported: list[str],
+) -> None:
+    """The reached roles' write questions about the descendants of `mart`, by oid, at once."""
+    listed = ", ".join(_literal(role) for role in names)
+    oids = ", ".join(str(oid) for oid in sorted(found))
+    answer = _ask(
+        run_query,
+        f"SELECT r.rolname AS name, c.oid AS oid, {_pg_write_columns('r.oid', 'c.oid')} "
+        "FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        f"WHERE r.rolname IN ({listed}) AND c.oid IN ({oids}) ORDER BY r.rolname, c.oid",
+    )
+    if answer is None:
+        unreported.append(f"write privileges of {', '.join(names)} on the descendants of {mart}")
+        return
+    by_role: dict[str, dict[int, dict[str, Any]]] = {}
+    for row in answer:
+        value, oid = row.get("name"), _pg_oid(row.get("oid"))
+        if value is None or str(value) == "" or oid is None:
+            continue
+        by_role.setdefault(str(value), {}).setdefault(oid, row)
+    for role in names:
+        rows = by_role.get(role, {})
+        absent = [relation for oid, relation in found.items() if oid not in rows]
+        if absent:
+            unreported.append(
+                f"write privileges of {role} on {_pg_descendants_named(absent, mart)}"
+            )
+        _pg_descendant_evidence(
+            [(relation, rows[oid]) for oid, relation in found.items() if oid in rows],
+            mart,
+            f"SET ROLE {role}",
+            f", through SET ROLE {role}",
+            writable,
+            unreported,
+        )
+
+
 def _pg_ownership_sql(role: str) -> str:
-    """Ownership by privileges held, including inheritance; catalogs available on 9.4."""
+    """Ownership by privileges held, including inheritance; catalogs available on 9.4.
+
+    Schema-qualified since verifier 140, because the descendants questions embed it (see
+    `_PG_DESCENDANTS`); the mart's own questions embed it too, and are answered alike.
+    """
     return (
-        "pg_get_userbyid(c.relowner) AS owner_name, "
-        f"pg_has_role({role}, c.relowner, 'USAGE') AS owns_mart, "
-        "pg_get_userbyid(n.nspowner) AS schema_owner_name, "
-        f"pg_has_role({role}, n.nspowner, 'USAGE') AS owns_schema"
+        "pg_catalog.pg_get_userbyid(c.relowner) AS owner_name, "
+        f"pg_catalog.pg_has_role({role}, c.relowner, 'USAGE') AS owns_mart, "
+        "pg_catalog.pg_get_userbyid(n.nspowner) AS schema_owner_name, "
+        f"pg_catalog.pg_has_role({role}, n.nspowner, 'USAGE') AS owns_schema"
     )
 
 
@@ -1517,7 +2236,8 @@ def _postgres_table(
         )
     )
     # Layout stays unreported here: the distribution policy and partition levels live in
-    # Greenplum-only catalogs, and no Greengage stand has been available to pin them.
+    # Greenplum-only catalogs that differ by release (`pg_partitions` and `pg_partition_rule`
+    # read on Greengage 6.32.0 and absent on 7.5.1, live), and nothing pins a reading of them.
     facts = _reading(
         table,
         reading[0],

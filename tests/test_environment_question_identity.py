@@ -377,29 +377,37 @@ REPLAYS = [
         "greengage",
         "made",
         {},
-        20,
-        "c3ac6e30409cd04741723d1d3fbfde6122ada52861949b6578ff18b818d89cc3",
+        # verifier 140: one more question, about the mart's partitions and children; its
+        # catalogs and the shared ownership columns named through `pg_catalog.`
+        21,
+        "448775aa26a93115ec7ec114752a19ace991cf0a7917e5fae10d3a1ac3b831ba",
     ),
     (
         "greengage",
         "absent",
         {"pg_tables": []},
-        8,
-        "344e1bd397d09b4a8ba56716cf91704e3e9c7103f3656be501750fa5657dd8cd",
+        # verifier 140: one more question, about the mart's partitions and children; its
+        # catalogs and the shared ownership columns named through `pg_catalog.`
+        9,
+        "dc9792226c6285a5cce3dd3d9c82755eac0faee52fe2b98f4776d4ef11a9ff29",
     ),
     (
         "greengage",
         "no_privilege",
         {"has_any_column_privilege": [{"ok": False}]},
-        16,
-        "0270149333877ae462909753d445fb301dfc4f2d0e994abc24f82c1932a2ed77",
+        # verifier 140: one more question, about the mart's partitions and children; its
+        # catalogs and the shared ownership columns named through `pg_catalog.`
+        17,
+        "f36ce090e52b7eefe888d791509b5dc8aa710feda9bd8b49c90c9912fbfc3520",
     ),
     (
         "greengage",
         "refused",
         {"count(*)": []},
-        18,
-        "7201a8542ac9abf478d9eb75714eb3ab1e43358fcce50e82d8e39b8078a848e0",
+        # verifier 140: one more question, about the mart's partitions and children; its
+        # catalogs and the shared ownership columns named through `pg_catalog.`
+        19,
+        "842b9dbe4c9ca01e94063aa1c46bb4837cc1d3f0f458e9010e84967a3a039b62",
     ),
 ]
 
