@@ -343,8 +343,9 @@
 ## 2026-11-13 — D1, имена типов
 
 - ~~**Классы паритета и точность доли читают тип как написан.**~~ Закрыто E6a (verifier 141,
-  check 87, ADR 0013): `_type_class` и точность члена доли на ClickHouse читают имя, которое
-  печатает движок (`semantic/column_types.py`). Осталось: написание, которого правила
+  check 87, [обзор](reviews/DECISIONOPS_DBT_MEASURE_SURVEY_2026-11-21.md)): `_type_class` и
+  точность члена доли на ClickHouse читают имя, которое печатает движок
+  (`semantic/column_types.py`). Осталось: написание, которого правила
   `canonical_type` не читают, класса не имеет и точным не считается (review/advisory).
 - **Типы ClickHouse вне правил D1** — `Tuple`, `Enum`, `Nested`, `AggregateFunction`, `TIME`
   (24.8 читает его как `Int64`, поздние версии — как свой тип `Time`) и другие семейства, которых

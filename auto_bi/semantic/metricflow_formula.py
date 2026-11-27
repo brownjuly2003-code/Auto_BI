@@ -147,8 +147,8 @@ _PG_CLASSES = {
     "real": "float",
     "date": "date",
 }
-#: `numeric` with the precision and scale `format_type` prints after it: still `numeric`.
-_PG_NUMERIC = re.compile(r"numeric\([0-9]+,[0-9]+\)")
+#: Bound each group before conversion: the declared type is free text.
+_PG_NUMERIC = re.compile(r"numeric\(([0-9]{1,4}),([0-9]{1,4})\)")
 
 #: ClickHouse types, by the name the engine prints for them in `system.columns`, -> the class a
 #: parity row names. A member computes the matrix's aggregates in the types the run's column
@@ -460,7 +460,8 @@ def _type_class(declared: DeclaredTable, column: str, *, nullable: bool = True) 
     if engine != "postgres":
         return UNCLASSIFIED
     printed = canonical_type(kind, POSTGRES_DIALECT)
-    if _PG_NUMERIC.fullmatch(printed):
+    modifier = _PG_NUMERIC.fullmatch(printed)
+    if modifier and 1 <= int(modifier[1]) <= 1000 and int(modifier[2]) <= 1000:
         printed = "numeric"
     return _PG_CLASSES.get(printed, UNCLASSIFIED)
 

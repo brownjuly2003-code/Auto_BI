@@ -1477,6 +1477,9 @@ def test_a_quotient_is_a_derived_metrics_alone() -> None:
         ("dec(18,2)", "decimal"),
         ('"numeric"(18,2)', "decimal"),
         ("pg_catalog.numeric(18, 2)", "decimal"),
+        ("dec(00001,00000)", "decimal"),
+        ("numeric(1000,1000)", "decimal"),
+        ("numeric(1,1000)", "decimal"),
         ("serial", "integer"),
         ("bigserial", "integer"),
         ("smallserial", "integer"),
@@ -1501,6 +1504,10 @@ def test_a_quotient_is_a_derived_metrics_alone() -> None:
         ("float(0)", UNCLASSIFIED),
         ("float(54)", UNCLASSIFIED),
         ("date(3)", UNCLASSIFIED),
+        ("dec(0)", UNCLASSIFIED),
+        ("pg_catalog.numeric(1001,2)", UNCLASSIFIED),
+        ('"numeric"(18,1001)', UNCLASSIFIED),
+        pytest.param("numeric(1," + "9" * 5000 + ")", UNCLASSIFIED, id="oversized-scale"),
         ("numeric(\u0661\u0668,2)", UNCLASSIFIED),
         ("decimal(\u0661\u0668,2)", UNCLASSIFIED),
         # a quoted keyword is no type name
@@ -1529,6 +1536,8 @@ def test_parity_row_names_the_class_of_the_column_type(kind: str | None, expecte
     # what the run has proven resolves; any other type stays external
     run = _resolve(_data("legacy"), "revenue", declared=declared, proven=PROVEN_PARITY)
     assert (run.formula is not None) is (expected in ("decimal", "integer", "float"))
+    if expected == UNCLASSIFIED:
+        assert [gap.code for gap in run.gaps] == [PARITY_UNPROVEN]
 
 
 #: A ClickHouse type of an aggregated column, as it may be written, and its class: that of the

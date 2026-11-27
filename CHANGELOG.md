@@ -34,6 +34,10 @@
 
 ### Fixed
 
+- **E6a — паритет dbt и точность доли.** Формулы распознают синонимы типов PostgreSQL и
+  ClickHouse. Для суммы по ClickHouse-колонке `BIGINT` гейт строит тот же reference SQL, что
+  для `Int64`. Недопустимый модификатор PostgreSQL `numeric` оставляет формуле гэп паритета.
+  Версии verifier/check — 141/87. [Обзор E6a](docs/reviews/DECISIONOPS_DBT_MEASURE_SURVEY_2026-11-21.md)
 - **E5 — Greengage 6 и 7 на живом стенде** ([ADR 0013](docs/adr/0013-entry-points-to-proven-path.md),
   п. E5; [пилот](docs/pilot/2026-11-20-e5-greengage/README.md)): `decision verify --dwh
   greengage|greenplum|postgres` прогнан на Greengage 6.32.0 и 7.5.1, собранных из исходников.

@@ -1,6 +1,6 @@
 # Auto_BI DecisionOps — текущее состояние
 
-**Обновлено:** 2026-11-21 · **Версии evidence:** `VERIFIER_VERSION=141`, `CHECK_VERSION=87`
+**Обновлено:** 2026-11-27 · **Версии evidence:** `VERIFIER_VERSION=141`, `CHECK_VERSION=87`
 (что меняла каждая — [spec](specs/evidence-format-versions.md))
 
 Поведение описывают [specs](README.md#поведенческие-контракты-decisionops), дизайн —
@@ -119,9 +119,9 @@ PEM вне checkout и evidence.
 [ADR 0012](adr/0012-post-finish-development.md) и E1–E3
 [ADR 0013](adr/0013-entry-points-to-proven-path.md) — в `main`: основной путь
 закрыт на снимке инвентаря ([E3](pilot/2026-11-18-e3-inventory-snapshot/README.md)).
-[E4a](pilot/2026-11-18-e4a-rendered-sql/README.md) и E4b — `0.9.0`. E7
-([spec](specs/run-report.md)) и E5 ([пилот](pilot/2026-11-20-e5-greengage/README.md)) —
-ветка `e5-greengage`, не опубликованы; дальше E6, [бэклог](DECISIONOPS_BACKLOG.md).
+[E4a](pilot/2026-11-18-e4a-rendered-sql/README.md) и E4b — `0.9.0`.
+[E7](specs/run-report.md), [E5](pilot/2026-11-20-e5-greengage/README.md) и
+[E6a](reviews/DECISIONOPS_DBT_MEASURE_SURVEY_2026-11-21.md) — локально. Дальше E6b, выражения мер.
 
 Не начинать без нового решения:
 

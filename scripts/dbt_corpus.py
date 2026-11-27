@@ -1347,7 +1347,7 @@ def survey(record: Path, artifact: Path) -> int:
     lines: list[str] = []
     metrics: set[str] = set()
     for metric, outcome in found.get("outcomes", {}).items():
-        for gap in outcome["gaps"]:
+        for gap in outcome.get("gaps", []):
             path = gap["path"]
             if not path.endswith(".expr"):
                 continue

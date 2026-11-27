@@ -459,6 +459,21 @@ def test_survey_prints_the_expression_gaps_of_a_record_from_its_artifact(
     assert capsys.readouterr().out.splitlines() == printed
 
 
+def test_survey_counts_resolved_metrics_in_the_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(SCRIPT, "PUBLIC_TABLE", SCRIPT.TABLE)
+    out, artifact, made = _surveyed(tmp_path, "legacy")
+    outcomes = made["outcomes"]
+    assert "formula" in outcomes["revenue"]
+    assert SCRIPT.main(["survey", "--record", str(out), "--artifact", str(artifact)]) == 0
+    *rows, summary = capsys.readouterr().out.splitlines()
+    metrics = {row.split("\t")[0] for row in rows}
+    assert "revenue" not in metrics
+    assert "c_legacy_expr_0" in metrics
+    assert summary == f"# {len(rows)} expression gaps in {len(metrics)} of {len(outcomes)} metrics"
+
+
 def test_survey_takes_only_the_artifact_the_record_names(tmp_path: Path) -> None:
     out, _, _ = _surveyed(tmp_path, "legacy")
     other = tmp_path / "other.json"

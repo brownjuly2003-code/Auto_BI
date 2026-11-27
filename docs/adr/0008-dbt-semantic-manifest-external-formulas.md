@@ -157,7 +157,8 @@ Conversion- и private-метрик и natural entities в корпусе нет
    `decimal`, `integer`, `float`, `date` (по имени `format_type`: `numeric` с модификатором
    или без, `smallint`, `integer`, `bigint`, `double precision`, `real`, `date` —
    `_PG_CLASSES`); модификатор, которого ядро не принимает (`int(11)`, `float8(10)`,
-   `float(54)`, `date(3)`), класса не даёт.
+   `float(54)`, `date(3)`), класса не даёт. У `numeric(P,S)` распознаются
+   точность от 1 до 1000 и масштаб от 0 до 1000 включительно.
    Классы ClickHouse — по типу, как его печатает движок в `system.columns`
    (`CLICKHOUSE_CLASSES`): `decimal` — `Decimal(P, 2)` при P ≤ 38, `integer` — `Int8`,
    `Int16`, `Int32`, `Int64`, `float` — `Float64`, `date` — `Date`; `Nullable(T)` колонки

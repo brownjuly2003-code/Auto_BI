@@ -28,6 +28,7 @@ of `Date`: a formula over such a column resolves where the parity run proved its
 type written with a modifier a PostgreSQL kernel refuses (`int(11)`, `float8(10)`, `float(54)`,
 `date(3)`), and a `numeric` modifier of other than ASCII digits, has no class, where verifier 140
 classed it by the name before the parenthesis: a formula over such a column is now that gap.
+For `numeric(P,S)` the decimal class requires precision 1–1000 and scale 0–1000 inclusive.
 Snapshots, the diff and every check over such a metric can change. sql.compile reads a ClickHouse
 ratio term by the printed name too, and CHECK_VERSION moves to 87 with it.
 
