@@ -6,10 +6,10 @@
 [текущем состоянии](docs/DECISIONOPS_CURRENT_STATE.md) и
 [архитектуре](docs/DECISIONOPS_ARCHITECTURE.md).
 
-> **Пакет DecisionOps не публикуется** ([ADR 0011](docs/adr/0011-public-repository.md)).
-> `pip install autobi-agent` устанавливает baseline v0.5.0. В этом checkout — `0.9.0`,
-> без тега ([ADR 0013](docs/adr/0013-entry-points-to-proven-path.md)); окружение готовится
-> через `uv sync`, CLI запускается через `uv run auto_bi`.
+> **DecisionOps `0.10.0` доступен в исходниках.** Скачайте релиз с тегом
+> `decisionops-0.10.0`, выполните `uv sync --locked` и запустите `uv run auto_bi decision --help`.
+> Команда `pip install autobi-agent` устанавливает baseline v0.5.0.
+> [GitHub Release](https://github.com/brownjuly2003-code/Auto_BI/releases/tag/decisionops-0.10.0) · [ADR 0014](docs/adr/0014-source-only-github-release.md)
 
 - CLI: `decision validate` проверяет согласованность контрактов, `decision verify` выносит
   вердикт и записывает bundle, `decision evidence` пересчитывает digest каждого артефакта.

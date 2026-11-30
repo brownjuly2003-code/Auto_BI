@@ -6,8 +6,8 @@
 2. **Auto_BI v0.5.0** — унаследованный baseline «запрос → дашборд».
 
 Это разделение важно: опубликованный пакет `autobi-agent==0.5.0` относится только к
-baseline. DecisionOps запускается из checkout как `autobi-agent` версии `0.9.0`: код — в этом
-репозитории, пакет в индексы не публикуется ([ADR 0011](adr/0011-public-repository.md)).
+baseline. Исходники DecisionOps `0.10.0` доступны по тегу `decisionops-0.10.0`.
+[ADR 0011](adr/0011-public-repository.md) · [ADR 0014](adr/0014-source-only-github-release.md)
 
 ## С чего начать
 
@@ -40,6 +40,7 @@ baseline. DecisionOps запускается из checkout как `autobi-agent`
 | [ADR 0011](adr/0011-public-repository.md) | Код форка — в публичном репозитории baseline; пакет не публикуется | decision |
 | [ADR 0012](adr/0012-post-finish-development.md) | Развитие после финиша: пункты D1–D6 по бэклогу и рыночному срезу | decision |
 | [ADR 0013](adr/0013-entry-points-to-proven-path.md) | От точек входа к пройденному пути: основной путь E1–E3, расширения E4–E7 | decision |
+| [ADR 0014](adr/0014-source-only-github-release.md) | Исходный GitHub-релиз `0.10.0` отдельным тегом без PyPI/GHCR | decision |
 | [DECISIONOPS_BACKLOG.md](DECISIONOPS_BACKLOG.md) | Находки после финишной черты; срез открывает только решение владельца | backlog |
 | [Bootstrap plan](history/DECISIONOPS_BOOTSTRAP.md) | Исходные задачи 1–8 и acceptance criteria | history; owner outcome не измеряется |
 | [Implementation history](history/DECISIONOPS_IMPLEMENTATION_HISTORY.md) | Подробный хронологический журнал реализации | archive |

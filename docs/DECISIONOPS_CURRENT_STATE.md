@@ -1,6 +1,6 @@
 # Auto_BI DecisionOps — текущее состояние
 
-**Обновлено:** 2026-11-27 · **Версии evidence:** `VERIFIER_VERSION=141`, `CHECK_VERSION=87`
+**Обновлено:** 2026-11-30 · **Версии evidence:** `VERIFIER_VERSION=141`, `CHECK_VERSION=87`
 (что меняла каждая — [spec](specs/evidence-format-versions.md))
 
 Поведение описывают [specs](README.md#поведенческие-контракты-decisionops), дизайн —
@@ -10,9 +10,10 @@
 **Стадия.** Release gate bootstrap завершён; impact доходит до чарта; read-only capture
 reviewed-запроса проверен на живых PostgreSQL и ClickHouse; evidence подписывается Ed25519
 (opt-in); offline investigation alpha разрешён. Закрыты этапы hardening, мутационного
-smoke и формул dbt (ADR 0008). Код — в `main` публичного репозитория
-baseline; в checkout — `autobi-agent` `0.9.0`, без публикации пакета и тега
-([ADR 0011](adr/0011-public-repository.md)).
+smoke и формул dbt (ADR 0008). В публичном репозитории `main` содержит версию `0.9.0`.
+Исходники `autobi-agent` версии `0.10.0` доступны в ветке `e6a-parity-classes`
+по тегу `decisionops-0.10.0` ([ADR 0011](adr/0011-public-repository.md),
+[ADR 0014](adr/0014-source-only-github-release.md)).
 
 ## Коротко
 
@@ -121,7 +122,9 @@ PEM вне checkout и evidence.
 закрыт на снимке инвентаря ([E3](pilot/2026-11-18-e3-inventory-snapshot/README.md)).
 [E4a](pilot/2026-11-18-e4a-rendered-sql/README.md) и E4b — `0.9.0`.
 [E7](specs/run-report.md), [E5](pilot/2026-11-20-e5-greengage/README.md) и
-[E6a](reviews/DECISIONOPS_DBT_MEASURE_SURVEY_2026-11-21.md) — локально. Дальше E6b, выражения мер.
+[E6a](reviews/DECISIONOPS_DBT_MEASURE_SURVEY_2026-11-21.md) входят в релиз исходников
+`0.10.0` с тегом `decisionops-0.10.0` ([ADR 0014](adr/0014-source-only-github-release.md)).
+Дальше E6b, выражения мер.
 
 Не начинать без нового решения:
 

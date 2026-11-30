@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-30
+
+Релиз исходников из ветки `e6a-parity-classes` доступен на GitHub по тегу
+`decisionops-0.10.0`. Версии evidence — `VERIFIER_VERSION=141` и `CHECK_VERSION=87`.
+[ADR 0014](docs/adr/0014-source-only-github-release.md)
+
 ### Added
 
 - **E7-1 — отчёт прогона:** команда `auto_bi decision report <evidence> --output <file>`
