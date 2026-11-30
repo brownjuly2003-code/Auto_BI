@@ -37,70 +37,78 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Build image
-        run: docker build -f deploy/hf-demo/Dockerfile -t auto-bi-demo .
+        run: docker build -f deploy/hf-demo/Dockerfile --iidfile "$RUNNER_TEMP/demo.iid" .
 
       - name: Run container
-        run: docker run -d --name demo -p 7860:7860 -e DEMO_FACT_ROWS=200000 auto-bi-demo
+        run: |
+          port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          url="http://127.0.0.1:$port"
+          id=$(docker create -p "127.0.0.1:$port:7860" -e DEMO_PUBLIC_URL="$url" \
+            -e DEMO_FACT_ROWS=200000 "$(cat "$RUNNER_TEMP/demo.iid")")
+          echo "DEMO_CONTAINER=$id" >> "$GITHUB_ENV"
+          echo "DEMO_URL=$url" >> "$GITHUB_ENV"
+          docker start "$id"
 
       - name: Wait for readiness
         run: |
           for i in $(seq 1 120); do
-            if curl -fsS http://localhost:7860/agent/api/v1/ready >/dev/null 2>&1; then
+            if curl -fsS "$DEMO_URL/agent/api/v1/ready" >/dev/null 2>&1; then
               echo "ready after ~$((i*5))s"; exit 0
             fi
             sleep 5
           done
-          echo "::error::not ready in 600s"; docker logs demo; exit 1
+          echo "::error::not ready in 600s"; exit 1
 
       - name: Smoke — routing and demo gates
         run: |
           set -euxo pipefail
           # root redirects to the agent UI; the UI serves with relative asset paths
-          [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:7860/)" = "302" ]
-          curl -fsS http://localhost:7860/agent/ | grep -q 'src="static/app.js"'
-          curl -fsS http://localhost:7860/agent/static/app.js >/dev/null
+          [ "$(curl -s -o /dev/null -w '%{http_code}' "$DEMO_URL/")" = "302" ]
+          curl -fsS "$DEMO_URL/agent/" | grep -q 'src="static/app.js"'
+          curl -fsS "$DEMO_URL/agent/static/app.js" >/dev/null
           # plan_sol step 1: full auto-only profile (flag + capabilities + 403 gates)
           # before any LLM path; also exercised by assert_demo_profile.py post-deploy.
-          python3 deploy/hf-demo/assert_demo_profile.py http://localhost:7860 --prefix /agent
+          python3 deploy/hf-demo/assert_demo_profile.py "$DEMO_URL" --prefix /agent
 
       - name: Smoke — anonymous auto-overview builds a public dashboard, twice
         run: |
           set -euxo pipefail
           build_once() {
-            SID=$(curl -fsS -X POST http://localhost:7860/agent/api/v1/sessions/auto \
+            SID=$(curl -fsS -X POST "$DEMO_URL/agent/api/v1/sessions/auto" \
               -H 'Content-Type: application/json' -d '{"table":"dm.sales_daily"}' \
               | python3 -c 'import json,sys;print(json.load(sys.stdin)["session_id"])')
-            curl -fsS -X POST "http://localhost:7860/agent/api/v1/sessions/$SID/approve" >&2
+            curl -fsS -X POST "$DEMO_URL/agent/api/v1/sessions/$SID/approve" >&2
             STATUS=building
             for i in $(seq 1 60); do
-              STATUS=$(curl -fsS "http://localhost:7860/agent/api/v1/sessions/$SID" \
+              STATUS=$(curl -fsS "$DEMO_URL/agent/api/v1/sessions/$SID" \
                 | python3 -c 'import json,sys;print(json.load(sys.stdin)["build_status"])')
               [ "$STATUS" = "built" ] && break
-              if [ "$STATUS" = "failed" ]; then docker logs demo | tail -150; return 1; fi
+              if [ "$STATUS" = "failed" ]; then return 1; fi
               sleep 5
             done
-            [ "$STATUS" = "built" ]
-            curl -fsS "http://localhost:7860/agent/api/v1/sessions/$SID" \
+            [ "$STATUS" = "built" ] || return 1
+            curl -fsS "$DEMO_URL/agent/api/v1/sessions/$SID" \
               | python3 -c 'import json,sys;print(json.load(sys.stdin)["dashboard_url"])'
           }
+          check_anonymous_view() {
+            [[ "$1" == "$DEMO_URL/"* ]]
+            final=$(curl -fsSL -o /dev/null -w '%{url_effective} %{http_code}' "$1")
+            [[ "$final" == "$DEMO_URL/"*" 200" && "$final" != *login* ]]
+          }
           URL=$(build_once)
-          echo "dashboard: $URL"
-          # absolute against the public base (DEMO_PUBLIC_URL fallback in start-autobi.sh)
-          echo "$URL" | grep -q '^http://localhost:7860/'
-          # the anonymous viewer must land on the dashboard, not on a login redirect
-          FINAL=$(curl -s -o /dev/null -w '%{url_effective}' -L "$URL")
-          echo "final url: $FINAL"
-          case "$FINAL" in *login*) echo "::error::anonymous view redirected to login"; exit 1;; esac
-          [ "$(curl -s -o /dev/null -w '%{http_code}' -L "$URL")" = "200" ]
+          check_anonymous_view "$URL"
           # SECOND build in the same container: exercises the ensure_database LOOKUP
           # path. With `can_read on Database` on the Public role, FAB ran even the
           # adapter's authenticated GET /api/v1/database/ as anonymous (is_item_public
           # short-circuits before verify_jwt), anonymous sees no connections, and every
           # build after the first died on POST 422 "same name already exists".
           URL2=$(build_once)
-          echo "second dashboard: $URL2"
-          [ "$(curl -s -o /dev/null -w '%{http_code}' -L "$URL2")" = "200" ]
+          check_anonymous_view "$URL2"
 
       - name: Container logs on failure
         if: failure()
-        run: docker logs demo || true
+        run: if [ -n "${DEMO_CONTAINER:-}" ]; then docker logs --tail 150 "$DEMO_CONTAINER"; fi
+
+      - name: Remove smoke container
+        if: always()
+        run: if [ -n "${DEMO_CONTAINER:-}" ]; then docker rm -f "$DEMO_CONTAINER"; fi

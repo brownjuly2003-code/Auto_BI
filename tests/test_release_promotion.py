@@ -135,6 +135,15 @@ def test_demo_image_workflow_has_path_triggers() -> None:
         assert path in text, f"demo-image path trigger missing: {path}"
 
 
+def test_demo_smoke_can_share_a_runner_with_a_live_demo() -> None:
+    text = DEMO_IMAGE_YML.read_text(encoding="utf-8")
+    assert "--name demo" not in text
+    assert "localhost:7860" not in text
+    assert "-p 7860:7860" not in text
+    assert "DEMO_PUBLIC_URL=" in text
+    assert 'docker rm -f "$DEMO_CONTAINER"' in text
+
+
 @pytest.mark.parametrize(
     "path",
     [
