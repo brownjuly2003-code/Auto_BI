@@ -10,10 +10,8 @@
 **Стадия.** Release gate bootstrap завершён; impact доходит до чарта; read-only capture
 reviewed-запроса проверен на живых PostgreSQL и ClickHouse; evidence подписывается Ed25519
 (opt-in); offline investigation alpha разрешён. Закрыты этапы hardening, мутационного
-smoke и формул dbt (ADR 0008). В публичном репозитории `main` содержит версию `0.9.0`.
-Исходники `autobi-agent` версии `0.10.0` доступны в ветке `e6a-parity-classes`
-по тегу `decisionops-0.10.0` ([ADR 0011](adr/0011-public-repository.md),
-[ADR 0014](adr/0014-source-only-github-release.md)).
+smoke и формул dbt (ADR 0008). В `main` — `0.9.0`. В ветке `e6a-parity-classes`
+подготовлен релиз `0.10.0` с тегом `decisionops-0.10.0`. [ADR 0014](adr/0014-source-only-github-release.md)
 
 ## Коротко
 
@@ -116,15 +114,12 @@ PEM вне checkout и evidence.
 
 ## Что делать дальше
 
-Финиш [ADR 0010](adr/0010-finish-line.md) — `0.6.0`. D1–D6
-[ADR 0012](adr/0012-post-finish-development.md) и E1–E3
-[ADR 0013](adr/0013-entry-points-to-proven-path.md) — в `main`: основной путь
-закрыт на снимке инвентаря ([E3](pilot/2026-11-18-e3-inventory-snapshot/README.md)).
-[E4a](pilot/2026-11-18-e4a-rendered-sql/README.md) и E4b — `0.9.0`.
+[D1–D6](adr/0012-post-finish-development.md) в `main`.
+Путь E1–E3 проверен на [снимке инвентаря](pilot/2026-11-18-e3-inventory-snapshot/README.md).
+[E4a](pilot/2026-11-18-e4a-rendered-sql/README.md) и E4b завершены.
 [E7](specs/run-report.md), [E5](pilot/2026-11-20-e5-greengage/README.md) и
-[E6a](reviews/DECISIONOPS_DBT_MEASURE_SURVEY_2026-11-21.md) входят в релиз исходников
-`0.10.0` с тегом `decisionops-0.10.0` ([ADR 0014](adr/0014-source-only-github-release.md)).
-Дальше E6b, выражения мер.
+[E6a](reviews/DECISIONOPS_DBT_MEASURE_SURVEY_2026-11-21.md) проверены.
+Следующий этап — E6b, выражения мер. [ADR 0013](adr/0013-entry-points-to-proven-path.md)
 
 Не начинать без нового решения:
 
